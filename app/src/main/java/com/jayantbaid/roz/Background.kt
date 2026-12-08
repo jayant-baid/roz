@@ -159,7 +159,7 @@ object Quiet {
     fun apply(c: Context) {
         try {
             val state = JSONObject(Store.read(c))
-            if (FocusGuard.timerRunning(c)) return
+            if (FocusGuard.timerRunning(c)) { FocusGuard.resume(c); return }
             val open = if (Store.waiting(state)) emptyList() else windows(state).filter { it != null && (it.unlock.isEmpty() || !Store.unlocked(state, it.unlock)) }
             val quiet = activeEnd(open, LocalDateTime.now())?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli() ?: 0L
             val end = maxOf(quiet, FocusGuard.hardUntil(c))

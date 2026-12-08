@@ -197,6 +197,9 @@ class FocusGuard : Service() {
             Quiet.apply(c)
         }
 
+        /** Brings a timer's blocking back after a restart or an update. */
+        fun resume(c: Context) { if (!alive) c.startForegroundService(Intent(c, FocusGuard::class.java)) }
+
         fun halt(c: Context) {
             prefs(c).edit().clear().commit()
             c.stopService(Intent(c, FocusGuard::class.java))

@@ -9,7 +9,7 @@ android {
         applicationId = "com.jayantbaid.roz"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
+        versionCode = 12
         versionName = "2.9"
     }
     buildTypes {
