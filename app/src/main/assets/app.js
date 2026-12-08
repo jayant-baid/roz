@@ -55,7 +55,9 @@ function vToday() {
     const mark = ok ? `<span class="ck on" ${c}>${ic('check')}</span>` : it.type === 'count' && r.n ? `<span class="ck rn" ${c}>${ring(E.frac(d, it), 10)}${r.n}</span>` : it.type === 'count' ? `<span class="ck rn" ${c} style="color:var(--t2)">${ring(0, 10)}${ic('plus')}</span>` : `<span class="ck" ${c}></span>`;
     return `<div class="it${ok ? ' ok' : ''}"><button class="main" data-a="open" data-id="${id}">${tile(it)}<span class="tx"><b>${esc(it.name)}</b><small>${esc(sub(d, it))}</small></span></button>${it.type === 'time' && !ok && now ? `<button class="ct pl" data-a="focusOn" data-id="${id}" aria-label="Start timer for ${esc(it.name)}">${ic('f:play')}</button>` : ''}<button class="ct" data-a="tap" data-id="${id}" ${live ? '' : 'disabled'} aria-pressed="${ok}" aria-label="${esc(it.name)}, ${ok ? 'done' : it.type === 'count' ? 'add one' : 'mark done'}">${mark}</button></div>`;
   };
-  const rows = top.map(rowOf).join('') + (split ? `<p class="dim sm sec">Extra, if you have energy</p>${list.filter(i => !big.includes(i.id)).map(rowOf).join('')}` : '');
+  const open = top.filter(i => !E.isDone(d, i)), extra = split ? list.filter(i => !big.includes(i.id) && !E.isDone(d, i)) : [], done = list.filter(i => E.isDone(d, i));
+  const part = (label, a, show) => a.length ? (show ? `<p class="dim sm sec">${label}</p>` : '') + a.map(rowOf).join('') : '';
+  const rows = part('', open) + part('Extra, if you have energy', extra, true) + part('Done', done, open.length + extra.length > 0);
   return `<header class="hd"><h1>${title}</h1>${now ? `<button class="ib" data-a="add" aria-label="Add task">${ic('plus')}</button>` : ''}<button class="ib" data-a="settings" aria-label="Settings">${ic('gear-six')}</button></header>
   <div class="wk">${strip}</div>
   ${now && a.length && !d.aff ? `<button class="aff" data-a="read"><span class="tile" style="--c:${COL[5]}">${ic('f:quotes')}</span><span class="tx"><b>Read your affirmations</b><small>${a.length} to say out loud</small></span>${ic('caret-right')}</button>` : ''}
