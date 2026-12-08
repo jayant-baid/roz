@@ -1,0 +1,4 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/root" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="16dp" android:background="@drawable/widget_bg">
+    <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/ink" android:textStyle="bold" android:textSize="20sp" android:maxLines="1" android:text="Roz" />
+    <TextView android:id="@+id/text" android:layout_width="match_parent" android:layout_height="match_parent" android:textColor="@color/ink" android:textSize="15sp" android:lineSpacingExtra="3dp" android:text="Tap to open today's list" />
+</LinearLayout>
