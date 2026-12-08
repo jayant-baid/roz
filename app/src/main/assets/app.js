@@ -45,7 +45,7 @@ function vToday() {
   const d = S.days[viewKey], live = E.editable(viewKey, today), now = viewKey === today, a = S.affirmations;
   if (now && waiting()) return `<header class="hd"><h1>Today</h1><button class="ib" data-a="add" aria-label="Add task">${ic('plus')}</button><button class="ib" data-a="settings" aria-label="Settings">${ic('gear-six')}</button></header>
   <div class="box"><h2>Roz starts on ${fmtD(S.created, { weekday: 'long', day: 'numeric', month: 'long' })}</h2><p class="dim" style="margin-top:6px">Nothing is counted or blocked until then. Enjoy your break.</p></div>
-  <p class="dim sm sec">Your tasks</p>${S.tasks.filter(t => !t.end).map(t => `<div class="it"><button class="main" data-a="open" data-id="${esc(t.id)}">${tile(t)}<span class="tx"><b>${esc(t.name)}</b><small>${esc(t.cue || 'Tap to edit')}</small></span></button></div>`).join('')}
+  <p class="dim sm sec">Your tasks. Hold one to move it.</p>${S.tasks.filter(t => !t.end).map(t => `<div class="it" data-s="${esc(t.id)}"><button class="main" data-a="open" data-id="${esc(t.id)}">${tile(t)}<span class="tx"><b>${esc(t.name)}</b><small>${esc(t.cue || 'Tap to edit')}</small></span></button></div>`).join('')}
   <button class="link" data-a="hard">${ic('h:heart')}<span>Hard moment</span></button>`;
   const strip = Array.from({ length: 7 }, (_, i) => E.addDays(today, i - 6)).map(k => `<button data-a="day" data-k="${k}" aria-pressed="${k === viewKey}" class="${S.days[k] ? '' : 'none'}" aria-label="${fmtD(k, { weekday: 'long', day: 'numeric', month: 'long' })}">${fmtD(k, { weekday: 'short' })}<span class="dc">${S.days[k] ? ring(dayFrac(S.days[k])) : ''}<span>${E.parse(k).getDate()}</span></span></button>`).join('');
   const list = d ? (now && d.pick ? d.items.filter(i => d.pick.includes(i.id)) : d.items) : [], rest = d ? d.items.length - list.length : 0, big = now && !d.pick ? E.core(S, list) : [], split = big.length > 0 && big.length < list.length, top = split ? list.filter(i => big.includes(i.id)) : list, n = top.filter(i => E.isDone(d, i)).length;
@@ -53,16 +53,16 @@ function vToday() {
   const rowOf = it => {
     const ok = E.isDone(d, it), r = E.rec(d, it.id), id = esc(it.id), c = `style="--c:${col(it.color)}"`;
     const mark = ok ? `<span class="ck on" ${c}>${ic('check')}</span>` : it.type === 'count' && r.n ? `<span class="ck rn" ${c}>${ring(E.frac(d, it), 10)}${r.n}</span>` : it.type === 'count' ? `<span class="ck rn" ${c} style="color:var(--t2)">${ring(0, 10)}${ic('plus')}</span>` : `<span class="ck" ${c}></span>`;
-    return `<div class="it${ok ? ' ok' : ''}"><button class="main" data-a="open" data-id="${id}">${tile(it)}<span class="tx"><b>${esc(it.name)}</b><small>${esc(sub(d, it))}</small></span></button>${it.type === 'time' && !ok && now ? `<button class="ct pl" data-a="focusOn" data-id="${id}" aria-label="Start timer for ${esc(it.name)}">${ic('f:play')}</button>` : ''}<button class="ct" data-a="tap" data-id="${id}" ${live ? '' : 'disabled'} aria-pressed="${ok}" aria-label="${esc(it.name)}, ${ok ? 'done' : it.type === 'count' ? 'add one' : 'mark done'}">${mark}</button></div>`;
+    return `<div class="it${ok ? ' ok' : ''}"${now && !ok ? ` data-s="${id}"` : ''}${live && !ok ? ` data-w="${id}" ${c}` : ''}><button class="main" data-a="open" data-id="${id}">${tile(it)}<span class="tx"><b>${esc(it.name)}</b><small>${split && big.includes(it.id) ? '<em>Main</em>' : ''}${esc(sub(d, it))}</small></span></button>${it.type === 'time' && !ok && now ? `<button class="ct pl" data-a="focusOn" data-id="${id}" aria-label="Start timer for ${esc(it.name)}">${ic('f:play')}</button>` : ''}<button class="ct" data-a="tap" data-id="${id}" ${live ? '' : 'disabled'} aria-pressed="${ok}" aria-label="${esc(it.name)}, ${ok ? 'done' : it.type === 'count' ? 'add one' : 'mark done'}">${mark}</button></div>`;
   };
-  const open = top.filter(i => !E.isDone(d, i)), extra = split ? list.filter(i => !big.includes(i.id) && !E.isDone(d, i)) : [], done = list.filter(i => E.isDone(d, i));
+  const open = list.filter(i => !E.isDone(d, i)), done = list.filter(i => E.isDone(d, i));
   const part = (label, a, show) => a.length ? (show ? `<p class="dim sm sec">${label}</p>` : '') + a.map(rowOf).join('') : '';
-  const rows = part('', open) + part('Extra, if you have energy', extra, true) + part('Done', done, open.length + extra.length > 0);
+  const rows = part('', open) + part('Done', done, open.length > 0);
   return `<header class="hd"><h1>${title}</h1>${now ? `<button class="ib" data-a="add" aria-label="Add task">${ic('plus')}</button>` : ''}<button class="ib" data-a="settings" aria-label="Settings">${ic('gear-six')}</button></header>
   <div class="wk">${strip}</div>
   ${now && a.length && !d.aff ? `<button class="aff" data-a="read"><span class="tile" style="--c:${COL[5]}">${ic('f:quotes')}</span><span class="tx"><b>Read your affirmations</b><small>${a.length} to say out loud</small></span>${ic('caret-right')}</button>` : ''}
   ${now && E.missedYesterday(S, today) ? '<p class="dim" style="padding:4px 20px 12px">Yesterday is over, nothing to make up. One small task is enough.</p>' : ''}
-  ${list.length ? `<div class="pg"><div><span>${n === top.length ? (split ? 'Good day. Anything more is extra' : 'All done') : `${n} of ${top.length} done`}</span>${live ? (now ? '' : '<span>Locks at 4 AM</span>') : `<span style="display:flex;gap:6px">${ic('lock-simple')}Locked</span>`}</div><i><b style="--f:${n / top.length}"></b></i></div>${rows}` : `<p class="dim pad" style="padding:12px 20px">${now ? 'No tasks yet. Tap + to add your first one.' : 'Nothing was recorded on this day.'}</p>`}
+  ${list.length ? `<div class="pg"><div><span>${n === top.length ? (split ? 'Good day. Anything more is extra' : 'All done') : `${n} of ${top.length} ${split ? 'main tasks ' : ''}done`}</span>${live ? (now ? '' : '<span>Locks at 4 AM</span>') : `<span style="display:flex;gap:6px">${ic('lock-simple')}Locked</span>`}</div><i><b style="--f:${n / top.length}"></b></i></div>${rows}` : `<p class="dim pad" style="padding:12px 20px">${now ? 'No tasks yet. Tap + to add your first one.' : 'Nothing was recorded on this day.'}</p>`}
   ${now && rest > 0 ? `<button class="link" data-a="showall"><span>Show ${rest} more</span></button>` : now && list.some(i => i.tiny) ? `<button class="link" data-a="low">${ic('battery-low')}<span>${d.low ? 'Back to full tasks' : 'Low energy? Do small versions'}</span></button>` : ''}
   ${now ? `<button class="link" data-a="hard">${ic('h:heart')}<span>Hard moment</span></button><button class="link" data-a="notes">${ic('pencil-simple')}<span>${notes().length ? plural(notes().length, 'note') + ' for later' : 'Note something for later'}</span></button>` : ''}
   ${d && (d.well || (now && (new Date().getHours() >= 19 || new Date().getHours() < 4))) ? `<button class="link" data-a="well" ${live ? '' : 'disabled'}>${ic('h:sun')}<span style="overflow-wrap:anywhere">${d.well ? `Went well: ${esc(d.well)}` : 'What went well today?'}</span></button>` : ''}`;
@@ -314,10 +314,9 @@ const A = {
     if (t.id) Object.assign(task(t.id), o); else { o.id = E.uid(); o.start = waiting() ? S.created : today; S.tasks.push(o); if (S.days[today].pick) S.days[today].pick.push(o.id); }
     save(); close(); render();
   },
-  more: e => { const x = `data-id="${esc(e.id)}"`, d = S.days[viewKey], r = d && E.rec(d, e.id); sheet(`<h2>${esc(task(e.id).name)}</h2>${r && (r.n || r.tiny) && E.editable(viewKey, today) ? row('clear', 'arrow-counter-clockwise', 'Mark as not done', x) : ''}${waiting() ? '' : E.core(S, S.days[today].items).includes(e.id) ? row('extra', 'minus', 'Move to extra', x + ' data-n="1"') : row('extra', 'check', 'Make it one of the main three', x)}${row('move', 'arrow-up', 'Move up', x + ' data-n="-1"')}${row('move', 'arrow-down', 'Move down', x + ' data-n="1"')}${row('askDel', 'trash', 'Remove task', x)}`); },
-  extra: e => { const t = task(e.id); if (e.n) t.extra = true; else { t.extra = false; S.tasks = [t, ...S.tasks.filter(x => x !== t)]; } save(); close(); render(); toast(e.n ? 'Moved to extra' : 'Now one of the main three'); },
+  more: e => { const x = `data-id="${esc(e.id)}"`, d = S.days[viewKey], r = d && E.rec(d, e.id); sheet(`<h2>${esc(task(e.id).name)}</h2>${r && (r.n || r.tiny) && E.editable(viewKey, today) ? row('clear', 'arrow-counter-clockwise', 'Mark as not done', x) : ''}${waiting() ? '' : E.core(S, S.days[today].items).includes(e.id) ? row('extra', 'minus', 'Move to extra', x + ' data-n="1"') : row('extra', 'check', 'Make it one of the main three', x)}${row('askDel', 'trash', 'Remove task', x)}`); },
+  extra: e => { const t = task(e.id); if (e.n) t.extra = true; else { t.extra = false; const items = S.days[today].items, big = E.core(S, items); items.filter(i => !big.includes(i.id) || (big[2] === i.id && i.id !== e.id && !big.includes(e.id))).forEach(i => { if (i.id !== e.id) task(i.id).extra = true; }); } save(); close(); render(); toast(e.n ? 'Moved to extra' : 'Now one of the main three'); },
   tiny: e => { setN(e.id, E.rec(S.days[viewKey], e.id).n, true); buzz(20); render(); }, less: e => { const r = E.rec(S.days[viewKey], e.id); setN(e.id, r.n - 1, r.tiny); render(); }, clear: e => { close(); setN(e.id, 0); render(); },
-  move: e => { const ids = S.days[today].items.map(i => i.id), at = ids.indexOf(e.id), j = at < 0 ? null : ids[at + +e.n]; close(); if (!j) return toast('It is already there.'); const a = S.tasks.findIndex(t => t.id === e.id), b = S.tasks.findIndex(t => t.id === j); [S.tasks[a], S.tasks[b]] = [S.tasks[b], S.tasks[a]]; save(); render(); toast('Moved'); },
   askDel: e => ask('Remove this task?', 'It leaves your list from today. Earlier days keep their record.', 'del', 'Remove', `data-id="${esc(e.id)}"`), del: e => { task(e.id).end = today; page = null; if (fTask === e.id) fTask = null; save(); close(); render(); },
   mon: e => { const [y, m] = month.split('-').map(Number); month = E.fmt(new Date(y, m - 1 + +e.n, 1)).slice(0, 7); render(); },
   focusOn: e => { if (S.focus) { tab = 'focus'; page = null; render(); return toast('A timer is already running.'); } const d = S.days[today], it = d.items.find(i => i.id === e.id); S.blockOn = true; fTask = it.id; fMin = Math.max(1, E.target(it) - E.rec(d, it.id).n); tab = 'focus'; page = null; render(); tryStart(); },
@@ -348,7 +347,78 @@ const A = {
   doRestore: () => { if (!incoming) return; S = incoming; S.focus = null; incoming = null; viewKey = today; page = null; save(); guard(); if (N) N.reschedule(); close(); render(); toast('Backup restored'); greet(); }
 };
 function rollover() { const k = E.dayKey(); if (k === today) return; today = viewKey = k; picks = []; page = null; close(); save(); render(); greet(); }
-document.addEventListener('click', ev => { const b = ev.target.closest('[data-a]'); rollover(); if (b && b.isConnected && !b.disabled) A[b.dataset.a](b.dataset); });
+/* ---------- Hold a task and slide it to a new place ---------- */
+let hold = 0, drag = null, swipe = null, from = null, dropped = 0;
+const sorts = () => [...document.querySelectorAll('#view .it[data-s]')];
+function dragMove(y) {
+  const { el, v } = drag, at = drag.top + y - drag.y + v.scrollTop - drag.sc;
+  drag.now = y;
+  for (;;) {
+    const p = el.previousElementSibling, n = el.nextElementSibling;
+    const slide = (s, px) => s.animate([{ transform: `translateY(${px}px)` }, { transform: 'none' }], 140);
+    if (p && p.dataset.s && at < p.offsetTop + p.offsetHeight / 2) { el.after(p); slide(p, -el.offsetHeight); buzz(8); }
+    else if (n && n.dataset.s && at + el.offsetHeight > n.offsetTop + n.offsetHeight / 2) { el.before(n); slide(n, el.offsetHeight); buzz(8); }
+    else break;
+  }
+  el.style.transform = `translateY(${at - el.offsetTop}px)`;
+}
+function dragScroll() {
+  if (!drag) return;
+  const r = drag.v.getBoundingClientRect(), y = drag.now, s = y < r.top + 80 ? -8 : y > r.bottom - 80 ? 8 : 0, was = drag.v.scrollTop;
+  if (s && drag.moved) { drag.v.scrollTop += s; if (drag.v.scrollTop !== was) dragMove(y); }
+  requestAnimationFrame(dragScroll);
+}
+function holdStart(t, x, y) {
+  clearTimeout(hold); from = null;
+  const el = !page && !drag && !swipe && t.closest && t.closest('#view .it[data-s], #view .it[data-w]');
+  if (!el) return;
+  from = { x, y, el };
+  if (el.dataset.s) hold = setTimeout(() => { if (!el.isConnected || page || !$('#sheet').hidden) return; const v = $('#view'); drag = { el, v, y, now: y, top: el.offsetTop, sc: v.scrollTop, moved: false }; el.classList.add('drag'); buzz(30); requestAnimationFrame(dragScroll); }, 380);
+}
+function holdMove(x, y) {
+  if (drag) { drag.moved = true; dragMove(y); return true; }
+  if (swipe) {
+    const dx = Math.max(0, x - swipe.x), go = dx > 96;
+    if (go !== swipe.go) { swipe.go = go; swipe.el.classList.toggle('past', go); if (go) buzz(15); }
+    swipe.el.style.setProperty('--dx', dx + 'px');
+    return true;
+  }
+  if (from && from.el.dataset.w && x - from.x > 12 && x - from.x > 1.5 * Math.abs(y - from.y)) {
+    clearTimeout(hold); swipe = { el: from.el, x: from.x, go: false }; from = null;
+    swipe.el.insertAdjacentHTML('afterbegin', `<span class="swk">${ic('check')}</span>`); swipe.el.classList.add('swp');
+    return holdMove(x, y);
+  }
+  if (from && Math.hypot(x - from.x, y - from.y) > 10) { clearTimeout(hold); from = null; }
+  return false;
+}
+function holdEnd(cancelled) {
+  clearTimeout(hold); from = null;
+  if (swipe) {
+    const { el, go } = swipe; swipe = null; dropped = Date.now();
+    el.classList.remove('swp', 'past'); const k = el.querySelector('.swk'); if (k) k.remove();
+    if (go && !cancelled && el.isConnected) tap(el.dataset.w);
+    return true;
+  }
+  if (!drag) return false;
+  const { el } = drag; drag = null; dropped = Date.now();
+  el.classList.remove('drag'); el.style.transform = '';
+  if (!el.isConnected) return true;
+  // The shown tasks trade places among themselves; hidden ones keep theirs.
+  const ids = sorts().map(e => e.dataset.s), set = new Set(ids), by = new Map(S.tasks.map(t => [t.id, t]));
+  S.tasks = S.tasks.map(t => set.has(t.id) ? by.get(ids.shift()) : t);
+  save();
+  return true;
+}
+document.addEventListener('touchstart', ev => { if (ev.touches.length > 1) holdEnd(true); else holdStart(ev.target, ev.touches[0].clientX, ev.touches[0].clientY); }, { passive: true });
+document.addEventListener('touchmove', ev => { if (holdMove(ev.touches[0].clientX, ev.touches[0].clientY) && ev.cancelable) ev.preventDefault(); }, { passive: false });
+document.addEventListener('touchend', ev => { if (holdEnd() && ev.cancelable) ev.preventDefault(); }, { passive: false });
+document.addEventListener('touchcancel', () => holdEnd(true));
+document.addEventListener('pointerdown', ev => { if (ev.pointerType === 'mouse' && ev.button === 0) holdStart(ev.target, ev.clientX, ev.clientY); });
+document.addEventListener('pointermove', ev => { if (ev.pointerType === 'mouse') holdMove(ev.clientX, ev.clientY); });
+document.addEventListener('pointerup', ev => { if (ev.pointerType === 'mouse') holdEnd(); });
+document.addEventListener('contextmenu', ev => { if (ev.target.closest('.it[data-s]')) ev.preventDefault(); });
+
+document.addEventListener('click', ev => { if (Date.now() - dropped < 300) return; const b = ev.target.closest('[data-a]'); rollover(); if (b && b.isConnected && !b.disabled) A[b.dataset.a](b.dataset); });
 document.addEventListener('input', ev => { const f = ev.target.dataset.f; if (f && draft) draft[f] = ev.target.value; });
 document.addEventListener('change', ev => { const q = ev.target.dataset.q; if (q && (ev.target.dataset.k === 'unlock' || /^\d\d:\d\d$/.test(ev.target.value))) { setQuiet(+q, { [ev.target.dataset.k]: ev.target.value }); quietSheet(); } const k = ev.target.dataset.time; if (k && /^\d\d:\d\d$/.test(ev.target.value)) { S.settings[k].time = ev.target.value; save(); if (N) N.reschedule(); } });
 document.addEventListener('keydown', ev => { if (ev.key === 'Escape') window.rozBack(); });

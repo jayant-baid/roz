@@ -131,3 +131,11 @@ details summary{padding:16px 0 0;font-weight:500;color:var(--t2)}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 .go{text-align:center}.go>div:first-child{flex:1;min-height:0;display:grid;align-content:center;justify-items:center;gap:8px}
 .rd.go p{flex:none;display:block;font-size:min(46vw,200px);line-height:1.1;font-weight:600;color:var(--c);font-variant-numeric:tabular-nums}
+.it.drag{position:relative;z-index:5;background:var(--s2);border-radius:20px;box-shadow:0 12px 32px rgba(0,0,0,.6)}
+.it.drag *{pointer-events:none}
+.it small em{font-style:normal;font-weight:600;color:var(--t);margin-right:8px}
+.it[data-w]{touch-action:pan-y}
+.it.swp{position:relative;overflow:hidden}
+.it.swp>*{transform:translateX(var(--dx))}
+.it.swp>.swk{position:absolute;left:0;top:4px;bottom:4px;width:var(--dx);transform:none;background:var(--c);opacity:.5;border-radius:0 18px 18px 0;display:flex;align-items:center;justify-content:center;overflow:hidden;color:#fff}
+.it.swp.past>.swk{opacity:1}
