@@ -2,7 +2,7 @@
 
 A personal daily task and focus app for Android. It works offline, has no internet permission, and keeps everything on the phone.
 
-- **Today:** three main tasks, then extras. The day resets at 4 AM, and yesterday can be fixed for one day.
+- **Today:** your tasks in your own order, with three marked as main. Hold and slide to reorder, swipe right to complete. The day resets at 4 AM, and yesterday can be fixed for one day.
 - **Focus timer:** a 5-4-3-2-1 start, with chosen apps blocked until the timer ends.
 - **Quiet times:** chosen apps stay closed each morning and night. The morning can open early when a task is done.
 - **Hard moment:** closes the chosen apps for 15 minutes.
