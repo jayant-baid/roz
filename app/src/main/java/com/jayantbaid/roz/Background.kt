@@ -95,7 +95,7 @@ object Reminders {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
     /** OnePlus delays ordinary and even "exact" alarms by up to an hour. A clock alarm is the one kind it leaves alone. */
-    private fun setOnTime(c: Context, manager: AlarmManager, at: Long, alarm: PendingIntent) {
+    fun setOnTime(c: Context, manager: AlarmManager, at: Long, alarm: PendingIntent) {
         if (android.os.Build.VERSION.SDK_INT < 31 || manager.canScheduleExactAlarms()) manager.setAlarmClock(AlarmManager.AlarmClockInfo(at, open(c)), alarm)
         else manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarm)
     }
@@ -171,16 +171,19 @@ object Quiet {
 
     fun schedule(c: Context) {
         apply(c)
-        val all = try { windows(JSONObject(Store.read(c))) } catch (e: Exception) { return }
+        val state: JSONObject
+        val all: List<Window?>
+        try { state = JSONObject(Store.read(c)); all = windows(state) } catch (e: Exception) { return }
+        val first = if (Store.waiting(state)) try { LocalDate.parse(state.optString("created")) } catch (e: Exception) { null } else null
         val manager = c.getSystemService(AlarmManager::class.java)
         all.forEachIndexed { i, w ->
             val alarm = Reminders.alarm(c, "quiet$i")
             if (w == null) { manager.cancel(alarm); return@forEachIndexed }
             var at = LocalDate.now().atTime(w.from)
             if (!at.isAfter(LocalDateTime.now())) at = at.plusDays(1)
-            val ms = at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            if (android.os.Build.VERSION.SDK_INT < 31 || manager.canScheduleExactAlarms()) manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ms, alarm)
-            else manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ms, alarm)
+            if (first != null && at.toLocalDate() < first) at = first.atTime(w.from)
+            // OnePlus stretches other exact alarms by up to an hour; alarm-clock alarms stay on time.
+            Reminders.setOnTime(c, manager, at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), alarm)
         }
     }
 }
