@@ -100,7 +100,7 @@
   // Accepts only a well-formed backup; returns null otherwise.
   function valid(o) {
     const key = k => /^\d{4}-\d\d-\d\d$/.test(k), obj = x => x && typeof x === 'object' && !Array.isArray(x), num = x => x === undefined || Number.isFinite(x);
-    const item = t => obj(t) && typeof t.id === 'string' && typeof t.name === 'string' && num(t.color) && num(t.target) && ['check', 'count', 'time'].includes(t.type);
+    const item = t => obj(t) && typeof t.id === 'string' && typeof t.name === 'string' && num(t.color) && num(t.target) && num(t.aim) && ['check', 'count', 'time'].includes(t.type);
     const time = r => obj(r) && typeof r.on === 'boolean' && /^\d\d:\d\d$/.test(r.time);
     if (!obj(o) || o.v !== 1 || !key(o.created) || !obj(o.days) || !Array.isArray(o.tasks) || !Array.isArray(o.affirmations)) return null;
     if (!o.tasks.every(t => item(t) && key(t.start)) || !o.affirmations.every(a => typeof a === 'string')) return null;
