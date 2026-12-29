@@ -53,6 +53,7 @@ class FocusGuard : Service() {
 
     private val tick = object : Runnable {
         override fun run() {
+            if (prefs().getLong("early", 0) in 1..System.currentTimeMillis()) { openEarly(this@FocusGuard, 0); Quiet.apply(this@FocusGuard) }
             if (System.currentTimeMillis() >= prefs().getLong("end", 0)) { finish(); return }
             check()
             handler.postDelayed(this, 700)
@@ -97,13 +98,12 @@ class FocusGuard : Service() {
 
     private fun finish() {
         val p = prefs()
-        if (p.getLong("end", 0) > 0) {
-            if (!p.getBoolean("quiet", false)) Reminders.show(this, "focus", "Timer finished", "${p.getString("name", "Focus")} is done. Your apps are open again.")
-            p.edit().clear().commit()
-        }
+        val timer = if (p.getLong("end", 0) > 0 && !p.getBoolean("quiet", false)) p.getString("name", "Focus") else null
+        p.edit().clear().commit()
         Store.settle(this)
         Widgets.refresh(this)
         Quiet.apply(this) // a timer may end inside a quiet time
+        if (timer != null) Reminders.show(this, "focus", "Timer finished", if (quietRunning(this)) "$timer is done. Quiet time goes on until ${quietUntil(this)}." else "$timer is done. Your apps are open again.")
         if (p.getLong("end", 0) > System.currentTimeMillis()) handler.postDelayed(tick, 700) else stopSelf()
     }
 
@@ -188,7 +188,7 @@ class FocusGuard : Service() {
         private fun prefs(c: Context) = c.getSharedPreferences("guard", Context.MODE_PRIVATE)
 
         fun start(c: Context, end: Long, name: String, pkgs: Set<String>, quiet: Boolean = false) {
-            prefs(c).edit().putBoolean("quiet", quiet).putLong("end", end).putString("name", name).putStringSet("pkgs", pkgs + newBrowsers(c)).commit()
+            prefs(c).edit().remove("early").putBoolean("quiet", quiet).putLong("end", end).putString("name", name).putStringSet("pkgs", pkgs + newBrowsers(c)).commit()
             c.startForegroundService(Intent(c, FocusGuard::class.java))
         }
 
@@ -212,7 +212,10 @@ class FocusGuard : Service() {
         fun timerRunning(c: Context) = running(c) && !prefs(c).getBoolean("quiet", false)
 
         /** "9:00 AM" while a quiet time runs, otherwise empty. */
-        fun quietUntil(c: Context): String = if (!quietRunning(c)) "" else android.text.format.DateFormat.getTimeFormat(c).format(java.util.Date(prefs(c).getLong("end", 0)))
+        fun quietUntil(c: Context): String = if (!quietRunning(c)) "" else android.text.format.DateFormat.getTimeFormat(c).format(java.util.Date(prefs(c).getLong("early", 0).let { if (it > 0) maxOf(it, hardUntil(c)) else prefs(c).getLong("end", 0) }))
+
+        /** Quiet time ends sooner because its task was finished, at [at]; 0 for no change. */
+        fun openEarly(c: Context, at: Long) { if (prefs(c).getLong("early", 0) != at) prefs(c).edit().putLong("early", at).commit() }
 
         fun alreadyQuiet(c: Context, end: Long, pkgs: Set<String>) = alive && quietRunning(c) && prefs(c).getLong("end", 0) == end && prefs(c).getStringSet("pkgs", emptySet())!!.containsAll(pkgs)
 

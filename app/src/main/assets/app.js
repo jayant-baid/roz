@@ -24,6 +24,9 @@ let today = E.dayKey(), tab = 'today', viewKey = today, page = null, month = tod
 const waiting = () => S.created > today;
 const save = () => { if (S.quietNext && S.quietNext.day <= today) { S.quiet = S.quietNext.q; delete S.quietNext; } E.sync(S, today); const j = JSON.stringify(E.pack(S, today)); if (!N) localStorage.setItem('roz', j); else if (N.save(j) === false) window.rozReload(); };
 const task = id => S.tasks.find(t => t.id === id);
+// Still in use: not removed, and not a one-time task that is finished.
+const current = t => !t.end && !(t.once && E.doneKeys(S, t.id).length);
+const at12 = x => new Date(`2000-01-01T${x}`).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
 const buzz = ms => N && N.buzz(ms);
 let tt;
 const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), 2600); };
@@ -77,7 +80,10 @@ function setN(id, n, tiny) {
   if (!E.editable(viewKey, today)) return;
   const d = S.days[viewKey];
   if (n <= 0 && !tiny) delete d.done[id]; else d.done[id] = tiny ? { n, tiny: true } : { n };
+  const it = d.items.find(i => i.id === id); if (it) E.mark(d, it, Date.now());
   save();
+  // Say when the apps open, if this is the task a quiet time waits for.
+  if (N && it && viewKey === today && E.isDone(d, it) && !S.focus && N.quietUntil() && (S.quiet || []).some(q => q.on && q.unlock === id)) toast(it.type === 'time' && !tiny ? 'Apps open early only after its timer.' : `Your apps open at ${N.quietUntil()}.`);
 }
 function tap(id) {
   const d = S.days[viewKey], it = d && d.items.find(i => i.id === id);
@@ -164,21 +170,30 @@ function tryStart() {
   if (S.blockOn && !S.block.length) return appSheet();
   if (blocking() && !(p.usage && p.overlay)) permSheet(); else launch();
 }
+const spent = f => Math.floor((fMs(f) - fLeft()) / 6e4);
+// Adds a timer's minutes to the day it began, even when that day is locked: they were really spent.
+function bank(f, min) {
+  const d = S.days[f.key]; if (!d || min <= 0) return false;
+  const it = d.items.find(i => i.id === f.id);
+  if (it && it.type === 'time') { const r = E.rec(d, f.id); d.done[f.id] = Object.assign({}, r, { n: r.n + min }); E.mark(d, it, Date.now()); }
+  d.focus = d.focus || {}; d.focus[f.id] = (d.focus[f.id] || 0) + min;
+  return true;
+}
+// A paused timer nobody came back to ends with its day.
+function endStale() {
+  const f = S.focus; if (!f || f.paused == null || f.key >= today) return;
+  const min = spent(f), ok = bank(f, min); S.focus = null;
+  if (ok) toast(`${min} min of ${f.name} saved from your paused timer.`);
+}
 function fEnd(done) {
-  const f = S.focus, min = done ? f.min : Math.floor((fMs(f) - fLeft()) / 6e4), d = S.days[f.key];
+  const f = S.focus, min = done ? f.min : spent(f), d = S.days[f.key], ok = bank(f, min);
   S.focus = null;
-  const ok = min > 0 && d && E.editable(f.key, today);
-  if (ok) {
-    const it = d.items.find(i => i.id === f.id);
-    if (it && it.type === 'time') { const r = E.rec(d, f.id); d.done[f.id] = Object.assign({}, r, { n: r.n + min }); }
-    d.focus = d.focus || {}; d.focus[f.id] = (d.focus[f.id] || 0) + min;
-  }
   save(); guard(); if (done) buzz(500); render();
   const t = ok && min >= 5 && task(f.id);
   const same = done && t && t.type === 'time' && f.key === today && d.items.find(i => i.id === f.id), left = same ? leftMin(d, same) : 0;
   if (left && $('#sheet').hidden && !page) return sheet(`<h2>${min} min done</h2><p class="dim">You are already sitting. That makes ${hm(E.rec(d, f.id).n)} of ${hm(aimOf(f.id) || E.target(same))} today.</p><button class="btn" data-a="focusOn" data-id="${esc(f.id)}" data-m="${left}">Keep going, ${left} min</button><button class="btn n" data-a="next" data-id="${esc(f.id)}">Stop here</button>`);
   if (t && $('#sheet').hidden && !page) return write(`${min} min saved`, 'Where will you start next time? One line is enough.', t.next, 'nextSave', 'Problem 3, try two pointers', 'Skip', `data-id="${esc(t.id)}"`);
-  toast(ok ? `${min} min saved` : min > 0 ? 'That day is locked, so this was not saved.' : 'Ended before one minute, so nothing was saved.');
+  toast(ok ? `${min} min saved` : 'Ended before one minute, so nothing was saved.');
 }
 function tick() {
   if (!S.focus || S.focus.paused != null) return;
@@ -223,7 +238,7 @@ function pDetail() {
   if (live && it.type === 'count' && r.n) a.push(`<button class="btn q" data-a="less" data-id="${id}">Remove one</button>`);
   return `<header class="hd bk"><button class="ib" data-a="back" aria-label="Back">${ic('caret-left')}</button><h1>${esc(t.name)}</h1>${t.end ? '' : `<button class="ib" data-a="edit" data-id="${id}" aria-label="Edit task">${ic('pencil-simple')}</button><button class="ib" data-a="more" data-id="${id}" aria-label="More">${ic('dots-three')}</button>`}</header>
   <div class="scroll" style="--c:${col(t.color)}"><div class="box"><div class="st"><div><b>${E.score(S, t, today)}%</b><span class="dim sm">Strength</span></div><div><b>${h.hit}/${h.of}</b><span class="dim sm">Last 30 days</span></div><div><b>${h.total}</b><span class="dim sm">All time</span></div></div></div>
-  ${a.length ? `<div class="pad stack">${a.join('')}</div>` : ''}${t.next ? `<button class="link" data-a="next" data-id="${id}">${ic('pencil-simple')}<span style="overflow-wrap:anywhere">Start from: ${esc(t.next)}</span></button>` : ''}
+  ${a.length ? `<div class="pad stack">${a.join('')}</div>` : ''}${t.next ? `<button class="link" data-a="next" data-id="${id}">${ic('pencil-simple')}<span style="overflow-wrap:anywhere">Start from: ${esc(t.next)}</span></button>` : ''}${t.at && !t.end ? `<button class="link" data-a="edit" data-id="${id}">${ic('bell')}<span>Reminds you at ${esc(at12(t.at))}</span></button>` : ''}
   <div class="box"><div style="display:flex;align-items:center"><h2 style="flex:1">${fmtD(month + '-01', { month: 'long', year: 'numeric' })}</h2><button class="ib" data-a="mon" data-n="-1" aria-label="Previous month" ${month <= S.created.slice(0, 7) ? off : ''}>${ic('caret-left')}</button><button class="ib" data-a="mon" data-n="1" aria-label="Next month" ${month >= today.slice(0, 7) ? off : ''}>${ic('caret-right')}</button></div><div class="cal">${cells}</div></div>
   <div class="box"><h2>Last 20 weeks</h2>${heat(t, 20)}</div>${t.topics && t.topics.length ? `<div class="box"><h2 style="margin-bottom:8px">Topics</h2>${t.topics.map(z => `<div style="padding:5px 0" class="${it && it.name === z ? '' : 'dim'}">${esc(z)}${it && it.name === z ? ', now' : ''}</div>`).join('')}</div>` : ''}</div>`;
 }
@@ -253,6 +268,7 @@ function form() {
   sheet(`<h2>${t.id ? 'Edit task' : 'New task'}</h2><input class="in" data-f="name" value="${esc(t.name)}" maxlength="60" placeholder="Task name" aria-label="Task name" autocomplete="off">
   <span class="lb">Track by</span><div class="opt">${opt('type', [['check', 'Tick'], ['count', 'Count'], ['time', 'Minutes']])}</div>
   ${t.type === 'count' ? `<div class="two"><label><span class="lb">Goal</span><input class="in" data-f="target" type="number" min="1" max="999" value="${+t.target}"></label><label><span class="lb">Unit</span><input class="in" data-f="unit" maxlength="20" value="${esc(t.unit)}" placeholder="glasses"></label></div>` : t.type === 'time' ? `<div class="two"><label><span class="lb">Base minutes</span><input class="in" data-f="target" type="number" min="1" max="600" value="${+t.target}"></label><label><span class="lb">Goal minutes</span><input class="in" data-f="aim" type="number" min="1" max="600" value="${+t.aim || ''}" placeholder="120"></label></div>` : ''}
+  <label><span class="lb">Remind me at</span><input class="in" data-f="at" type="time" value="${esc(t.at)}"></label>
   <span class="lb">Icon</span><div class="opt ics">${HABIT_ICONS.slice(0, 21).map(n => `<button data-a="set" data-k="icon" data-v="${n}" aria-label="${n.replace(/-/g, ' ')}" aria-pressed="${t.icon === n}">${hic(n)}</button>`).join('')}</div>
   <span class="lb">Colour</span><div class="opt">${COL.map((c, i) => `<button class="cl" style="--c:${c}" data-a="set" data-k="color" data-v="${i}" aria-label="Colour ${i + 1}" aria-pressed="${+t.color === i}">${+t.color === i ? ic('check') : ''}</button>`).join('')}</div>
   <details ${open ? 'open' : ''}><summary>More options</summary><span class="lb">Repeat</span><div class="opt">${opt('once', [['false', 'Repeats'], ['true', 'Just once']])}</div>
@@ -274,7 +290,7 @@ function settings() {
 const quiet = () => (S.quietNext && S.quietNext.q) || S.quiet || [{ on: false, from: '06:30', to: '09:00' }, { on: false, from: '23:00', to: '04:00' }];
 function quietSheet() {
   const t = (i, k, v) => `<input class="in" type="time" data-q="${i}" data-k="${k}" value="${esc(v)}" aria-label="${i ? 'Night' : 'Morning'} ${k}">`;
-  sheet(`<h2>Quiet times</h2><p class="dim">Your blocked apps stay closed at these times, every day. If you really need one, you can open it for 10 minutes, twice.${S.quietNext ? ' Your changes start at 4 AM.' : ''}</p>${quiet().map((q, i) => `<div class="row"><span>${i ? 'Night' : 'Morning'}</span><button class="sw" role="switch" aria-checked="${q.on}" aria-label="${i ? 'Night' : 'Morning'} quiet time" data-a="quietOn" data-i="${i}"></button></div><div class="two">${t(i, 'from', q.from)}${t(i, 'to', q.to)}</div>${i ? '' : `<label><span class="lb">Open early after</span><select class="in" data-q="0" data-k="unlock"><option value="">Nothing, wait for the end time</option>${S.tasks.filter(x => !x.end && !x.once).map(x => `<option value="${esc(x.id)}" ${q.unlock === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>`}`).join('')}<button class="btn" data-a="close">Done</button>`, 'quiet');
+  sheet(`<h2>Quiet times</h2><p class="dim">Your blocked apps stay closed at these times, every day. If you really need one, you can open it for 10 minutes, twice.${S.quietNext ? ' Your changes start at 4 AM.' : ''}</p>${quiet().map((q, i) => `<div class="row"><span>${i ? 'Night' : 'Morning'}</span><button class="sw" role="switch" aria-checked="${q.on}" aria-label="${i ? 'Night' : 'Morning'} quiet time" data-a="quietOn" data-i="${i}"></button></div><div class="two">${t(i, 'from', q.from)}${t(i, 'to', q.to)}</div>${i ? '' : `<label><span class="lb">Open early after</span><select class="in" data-q="0" data-k="unlock"><option value="">Nothing, wait for the end time</option>${S.tasks.filter(x => !x.end && !x.once).map(x => `<option value="${esc(x.id)}" ${q.unlock === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label><p class="dim sm" style="padding-top:8px">A task with minutes needs its timer. Any other task opens your apps 10 minutes after you finish it.</p>`}`).join('')}<button class="btn" data-a="close">Done</button>`, 'quiet');
 }
 const setQuiet = (i, o) => {
   const next = quiet().map((q, x) => x === i ? Object.assign({}, q, o) : q);
@@ -321,26 +337,31 @@ window.rozBack = () => {
 const A = {
   tab: e => { tab = e.t; page = null; if (tab === 'today') viewKey = today; render(); }, back: () => { page = null; render(); }, close, settings,
   day: e => { viewKey = e.k; render(); }, tap: e => tap(e.id), open: e => { if (!task(e.id)) return; page = { t: 'detail', id: e.id }; month = today.slice(0, 7); if (tab !== 'today') viewKey = today; render(); },
-  lowSee: () => sheet(`<h2>Low energy day</h2><p class="dim">Not feeling well? Tap Low energy on Today and do only these. Each one counts.</p>${S.tasks.filter(t => !t.end && t.tiny).map(t => `<div class="row">${tile(t)}<span class="tx"><b>${esc(t.tiny)}</b><small>${esc(t.name)}</small></span></div>`).join('')}`),
+  lowSee: () => sheet(`<h2>Low energy day</h2><p class="dim">Not feeling well? Tap Low energy on Today and do only these. Each one counts.</p>${S.tasks.filter(t => current(t) && t.tiny).map(t => `<div class="row">${tile(t)}<span class="tx"><b>${esc(t.tiny)}</b><small>${esc(t.name)}</small></span></div>`).join('')}`),
   low: () => { const d = S.days[today]; d.low = !d.low; save(); render(); if (d.low) toast('Small versions count today.'); }, showall: () => { S.days[today].pick = null; save(); render(); },
   read: () => { page = { t: 'read', i: 0 }; render(); }, said: () => { page.i++; buzz(15); if (page.i >= S.affirmations.length) { S.days[today].aff = true; save(); } render(); }, unsaid: () => { page.i--; render(); },
   affAdd: () => affSheet(-1), affEdit: e => affSheet(+e.i), affDel: e => { S.affirmations.splice(+e.i, 1); save(); close(); render(); },
   affSave: e => { const v = $('#aft').value.trim().replace(/\s+/g, ' '); if (!v) return toast('Write something first.'); if (+e.i >= 0) S.affirmations[+e.i] = v; else S.affirmations.push(v); save(); close(); render(); },
-  add: () => { const n = S.tasks.filter(t => !t.end).length; draft = { name: '', icon: 'target', color: n % COL.length, type: 'check', target: 1, unit: '', tiny: '', cue: '', days: [], topics: '', once: false }; form(); $('[data-f=name]').focus(); },
-  edit: e => { const t = task(e.id); draft = Object.assign({}, t, { tiny: t.tiny || '', cue: t.cue || '', unit: t.unit || '', icon: t.icon || 'target', once: !!t.once, days: [...(t.days || [])], topics: (t.topics || []).join('\n') }); form(); },
+  add: () => { const n = S.tasks.filter(t => !t.end).length; draft = { name: '', icon: 'target', color: n % COL.length, type: 'check', target: 1, unit: '', tiny: '', cue: '', at: '', days: [], topics: '', once: false }; form(); $('[data-f=name]').focus(); },
+  edit: e => { const t = task(e.id); draft = Object.assign({}, t, { tiny: t.tiny || '', cue: t.cue || '', at: t.at || '', unit: t.unit || '', icon: t.icon || 'target', once: !!t.once, days: [...(t.days || [])], topics: (t.topics || []).join('\n') }); form(); },
   set: e => { if (e.k === 'type' && e.v !== draft.type) draft.target = { check: 1, count: 8, time: 30 }[e.v]; draft[e.k] = e.k === 'color' ? +e.v : e.k === 'once' ? e.v === 'true' : e.v; form(); },
   wd: e => { const v = +e.v, d = draft.days; draft.days = d.includes(v) ? d.filter(x => x !== v) : [...d, v]; form(); },
   saveTask: () => {
     const t = draft, name = t.name.trim(); if (!name) { toast('Give the task a name.'); $('[data-f=name]').focus(); return; }
-    const o = Object.assign({}, t, { name, tiny: t.tiny.trim(), cue: t.cue.trim(), unit: t.unit.trim(), target: Math.min(999, Math.max(1, Math.round(+t.target) || 1)), aim: t.type === 'time' && Math.round(+t.aim) > +t.target ? Math.min(600, Math.round(+t.aim)) : undefined, topics: t.once ? [] : t.topics.split('\n').map(x => x.trim()).filter(Boolean), days: t.once ? [] : t.days });
+    const o = Object.assign({}, t, { name, tiny: t.tiny.trim(), cue: t.cue.trim(), at: /^\d\d:\d\d$/.test(t.at) ? t.at : undefined, unit: t.unit.trim(), target: Math.min(999, Math.max(1, Math.round(+t.target) || 1)), aim: t.type === 'time' && Math.round(+t.aim) > +t.target ? Math.min(600, Math.round(+t.aim)) : undefined, topics: t.once ? [] : t.topics.split('\n').map(x => x.trim()).filter(Boolean), days: t.once ? [] : t.days });
     if (o.note) { S.notes = notes().filter(n => n.id !== o.note); delete o.note; }
-    if (t.id) Object.assign(task(t.id), o); else { o.id = E.uid(); o.start = waiting() ? S.created : today; S.tasks.push(o); if (S.days[today].pick) S.days[today].pick.push(o.id); }
-    save(); close(); render();
+    if (t.id) {
+      const x = task(t.id), listed = () => S.days[today].items.some(i => i.id === t.id), was = listed();
+      if (JSON.stringify(x.topics || []) !== JSON.stringify(o.topics)) o.shift = E.keepTopic(S, x, o.topics, today);
+      Object.assign(x, o); E.sync(S, today);
+      if (was && !listed()) S.hold = { day: today, id: t.id }; // moving a task to another day doesn't end today's quiet time
+    } else { o.id = E.uid(); o.start = waiting() ? S.created : today; S.tasks.push(o); if (S.days[today].pick) S.days[today].pick.push(o.id); }
+    save(); close(); render(); if (N) { if (o.at) N.askNotify(); N.reschedule(); }
   },
   more: e => { const x = `data-id="${esc(e.id)}"`, d = S.days[viewKey], r = d && E.rec(d, e.id); const it = d && d.items.find(i => i.id === e.id); sheet(`<h2>${esc(task(e.id).name)}</h2>${it && E.editable(viewKey, today) && E.rec(d, e.id).n < E.target(it) ? row('complete', 'check', 'Mark as completed', x) : ''}${r && (r.n || r.tiny) && E.editable(viewKey, today) ? row('clear', 'arrow-counter-clockwise', 'Mark as not done', x) : ''}${waiting() ? '' : E.core(S, S.days[today].items).includes(e.id) ? row('extra', 'minus', 'Remove from main three', x + ' data-n="1"') : row('extra', 'h:target', 'Make it one of the main three', x)}${N ? row('pin', 'plus', 'Add to home screen', x) : ''}${row('askDel', 'trash', 'Remove task', x)}`); },
   extra: e => { const t = task(e.id); if (e.n) t.extra = true; else { t.extra = false; const items = S.days[today].items, big = E.core(S, items); items.filter(i => !big.includes(i.id) || (big[2] === i.id && i.id !== e.id && !big.includes(e.id))).forEach(i => { if (i.id !== e.id) task(i.id).extra = true; }); } save(); close(); render(); toast(e.n ? 'Removed from main three' : 'Now one of the main three'); },
-  tiny: e => { setN(e.id, E.rec(S.days[viewKey], e.id).n, true); buzz(20); render(); }, less: e => { const r = E.rec(S.days[viewKey], e.id); setN(e.id, r.n - 1, r.tiny); render(); }, complete: e => { const d = S.days[viewKey], it = d && d.items.find(i => i.id === e.id); close(); if (!it) return; setN(e.id, Math.max(E.target(it), E.rec(d, e.id).n)); buzz(20); render(); toast('Completed'); }, clear: e => { close(); setN(e.id, 0); render(); },
-  askDel: e => ask('Remove this task?', 'It leaves your list from today. Earlier days keep their record.', 'del', 'Remove', `data-id="${esc(e.id)}"`), del: e => { task(e.id).end = today; page = null; if (fTask === e.id) fTask = null; save(); close(); render(); },
+  tiny: e => { setN(e.id, E.rec(S.days[viewKey], e.id).n, true); buzz(20); render(); }, less: e => { const r = E.rec(S.days[viewKey], e.id); setN(e.id, r.n - 1, r.tiny); render(); }, complete: e => { const d = S.days[viewKey], it = d && d.items.find(i => i.id === e.id); close(); if (!it) return; toast('Completed'); setN(e.id, Math.max(E.target(it), E.rec(d, e.id).n)); buzz(20); render(); }, clear: e => { close(); setN(e.id, 0); render(); },
+  askDel: e => ask('Remove this task?', E.doneKeys(S, e.id).includes(today) ? 'You did it today, so it stays on the list until tomorrow. Every day keeps its record.' : 'It leaves your list from today. Earlier days keep their record.', 'del', 'Remove', `data-id="${esc(e.id)}"`), del: e => { task(e.id).end = today; page = null; if (fTask === e.id) fTask = null; save(); close(); render(); },
   mon: e => { const [y, m] = month.split('-').map(Number); month = E.fmt(new Date(y, m - 1 + +e.n, 1)).slice(0, 7); render(); },
   focusOn: e => { if (S.focus) { tab = 'focus'; page = null; render(); return toast('A timer is already running.'); } const d = S.days[today], it = d.items.find(i => i.id === e.id); S.blockOn = true; fTask = it.id; fMin = +e.m || leftMin(d, it) || 25; tab = 'focus'; page = null; render(); tryStart(); },
   fmin: e => { fMin = +e.m; render(); }, ftask: e => { fTask = fTask === e.id ? null : e.id; const it = fTask && S.days[today].items.find(i => i.id === fTask); if (it && it.type === 'time') { fMin = leftMin(S.days[today], it) || 25; } const c = document.querySelectorAll('.chips')[1], x = c.scrollLeft; render(); document.querySelectorAll('.chips')[1].scrollLeft = x; },
@@ -364,13 +385,13 @@ const A = {
   noteTask: e => { const n = notes().find(x => x.id === e.id); A.add(); Object.assign(draft, { name: n.text.slice(0, 60), once: true, note: n.id }); form(); },
   well: () => write('What went well?', 'One small thing is enough.', S.days[viewKey].well, 'wellSave', 'I opened the DSA sheet'), wellSave: () => { const v = wrote(), d = S.days[viewKey]; if (E.editable(viewKey, today)) { if (v) d.well = v; else delete d.well; } save(); close(); render(); },
   next: e => write('Where will you start next time?', '', task(e.id).next, 'nextSave', 'Problem 3, try two pointers', 'Cancel', `data-id="${esc(e.id)}"`), nextSave: e => { const t = task(e.id); if (t) t.next = wrote(); save(); close(); render(); },
-  widget: () => sheet(`<h2>Add a widget</h2><p class="dim">Tap a widget to tick a task or start its timer. Roz stays closed.</p>${S.tasks.filter(t => !t.end).map(t => `<button class="row" data-a="pin" data-id="${esc(t.id)}" style="min-height:64px">${tile(t)}<span>${esc(t.name)}</span>${ic('plus')}</button>`).join('')}<button class="row" data-a="pin" data-id="#hard" style="min-height:64px"><span class="tile" style="--c:${COL[3]}">${ic('h:heart')}</span><span>Hard moment<br><small class="dim sm">Closes your blocked apps for 15 minutes</small></span>${ic('plus')}</button><button class="row" data-a="pin" data-id="" style="min-height:64px"><span class="tile" style="--c:${COL[1]}">${ic('f:check-circle')}</span><span>Today's list</span>${ic('plus')}</button><button class="btn" data-a="close">Done</button>`, 'widget'),
+  widget: () => sheet(`<h2>Add a widget</h2><p class="dim">Tap a widget to tick a task or start its timer. Roz stays closed.</p>${S.tasks.filter(current).map(t => `<button class="row" data-a="pin" data-id="${esc(t.id)}" style="min-height:64px">${tile(t)}<span>${esc(t.name)}</span>${ic('plus')}</button>`).join('')}<button class="row" data-a="pin" data-id="#hard" style="min-height:64px"><span class="tile" style="--c:${COL[3]}">${ic('h:heart')}</span><span>Hard moment<br><small class="dim sm">Closes your blocked apps for 15 minutes</small></span>${ic('plus')}</button><button class="row" data-a="pin" data-id="" style="min-height:64px"><span class="tile" style="--c:${COL[1]}">${ic('f:check-circle')}</span><span>Today's list</span>${ic('plus')}</button><button class="btn" data-a="close">Done</button>`, 'widget'),
   pin: e => N.pinWidget(e.id),
   backup: () => { const j = JSON.stringify(E.pack(S, today)), n = `roz-backup-${today}.json`; if (N) N.exportFile(n, j); else { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([j], { type: 'application/json' })); a.download = n; a.click(); } },
   restore: () => { if (N) N.importFile(); else { const i = document.createElement('input'); i.type = 'file'; i.onchange = async () => window.rozImport(await i.files[0].text()); i.click(); } },
   doRestore: () => { if (!incoming) return; S = incoming; S.focus = null; incoming = null; viewKey = today; page = null; save(); guard(); if (N) N.reschedule(); close(); render(); toast('Backup restored'); greet(); }
 };
-function rollover() { const k = E.dayKey(); if (k === today) return; today = viewKey = k; picks = []; page = null; close(); save(); render(); greet(); }
+function rollover() { const k = E.dayKey(); if (k === today) return; today = viewKey = k; picks = []; page = null; close(); endStale(); save(); render(); greet(); }
 /* ---------- Hold a task and slide it to a new place ---------- */
 let hold = 0, drag = null, swipe = null, from = null, dropped = 0;
 const sorts = () => [...document.querySelectorAll('#view .it[data-s]')];
@@ -454,6 +475,6 @@ window.rozBlocked = name => {
   if (until && !S.focus) { page = null; tab = 'today'; viewKey = today; if (!$('#sheet').hidden) close(); render(); return sheet(`<h2>${esc(name)} is closed until ${esc(until)}</h2><p class="dim">What did you want to do there? If it was just a habit, do one small thing here first.</p><button class="btn" data-a="startOne">Do one task</button>${left ? `<button class="btn n" data-a="pass">I need it for 10 minutes (${left} left)</button>` : ''}`); }
   page = null; tab = 'focus'; if (!$('#sheet').hidden) close(); render(); toast(`${name} is blocked. If you need it, note it for later.`); };
 setInterval(rollover, 20000); setInterval(tick, 500);
-save(); if (S.focus) { tab = 'focus'; if (fLeft() > 0) guard(); }
+endStale(); save(); if (S.focus) { tab = 'focus'; if (fLeft() > 0) guard(); }
 render(); if (S.focus) tick(); greet(); window.rozOpen();
 })();

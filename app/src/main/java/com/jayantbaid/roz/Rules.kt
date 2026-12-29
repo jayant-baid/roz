@@ -58,7 +58,7 @@ object Rules {
             if (t.optBoolean("once")) { if (did.isNotEmpty() && k !in did) continue }
             else if (days != null && days.length() > 0 && (0 until days.length()).none { days.getInt(it) == LocalDate.parse(k).dayOfWeek.value % 7 }) continue
             val at = did.count { it < k }
-            fun topic(i: Int) = topics[i % topics.size]
+            fun topic(i: Int) = topics[(i + t.optInt("shift")) % topics.size]
             // put() leaves a field out when the value is null, as JSON does with undefined.
             out.put(JSONObject().put("id", t.get("id")).put("name", if (topics.isEmpty()) t.get("name") else topic(at))
                 .put("group", if (topics.isEmpty()) "" else t.get("name")).put("next", if (topics.isEmpty()) "" else topic(at + 1))
@@ -74,15 +74,19 @@ object Rules {
         val y = LocalDate.parse(today).minusDays(1).toString()
         if (!days.has(y) && y >= s.getString("created")) days.put(y, JSONObject().put("items", snapshot(s, y)).put("done", JSONObject()))
         if (!days.has(today)) days.put(today, JSONObject().put("items", JSONArray()).put("done", JSONObject()))
-        days.getJSONObject(today).put("items", snapshot(s, today))
+        val d = days.getJSONObject(today)
+        val now = snapshot(s, today)
+        val ids = objects(now).map { it.getString("id") }
+        objects(d.optJSONArray("items")).filter { it.getString("id") !in ids && done(d, it) }.forEach { now.put(it) } // done today, then removed or moved
+        d.put("items", now)
         stamp(s, today)
     }
 
     /** What reminders and the list widget read besides the days themselves. */
     private fun stamp(s: JSONObject, today: String) {
         val main = objects(day(s, today)!!.getJSONArray("items")).filter {
-            val t = task(s, it.getString("id"))!!
-            if (t.has("extra")) !t.optBoolean("extra") else it.optString("type") != "count"
+            val t = task(s, it.getString("id"))
+            if (t == null) false else if (t.has("extra")) !t.optBoolean("extra") else it.optString("type") != "count"
         }.take(3).map { it.getString("id") }
         s.put("last", lastShown(s)).put("big", JSONArray(main))
     }
@@ -105,32 +109,67 @@ object Rules {
     }
 
     /** The same as pressing the circle beside a task. False when there is nothing to change. */
-    fun tap(s: JSONObject, today: String, id: String): Boolean {
+    fun tap(s: JSONObject, today: String, id: String, now: Long): Boolean {
         val d = day(s, today) ?: return false
         val it = item(s, today, id) ?: return false
         val n = count(d, it)
         val g = target(it)
         val tiny = tiny(d, it)
-        if (low(d, it)) { if (tiny) set(d, id, n, false) else if (n >= g) set(d, id, 0, false) else set(d, id, n, true) }
-        else if (it.optString("type") == "count") { if (n >= g) return false; set(d, id, n + 1, tiny) }
-        else set(d, id, if (n >= g || tiny) 0 else maxOf(g, if (it.optString("type") == "time") d.optJSONObject("focus")?.optInt(id) ?: 0 else 0), false)
+        if (low(d, it)) { if (tiny) set(d, it, n, false, now) else if (n >= g) set(d, it, 0, false, now) else set(d, it, n, true, now) }
+        else if (it.optString("type") == "count") { if (n >= g) return false; set(d, it, n + 1, tiny, now) }
+        else set(d, it, if (n >= g || tiny) 0 else maxOf(g, if (it.optString("type") == "time") d.optJSONObject("focus")?.optInt(id) ?: 0 else 0), false, now)
         stamp(s, today)
         return true
     }
 
-    private fun set(day: JSONObject, id: String, n: Int, tiny: Boolean) {
+    private fun set(day: JSONObject, item: JSONObject, n: Int, tiny: Boolean, now: Long) {
         val done = day.getJSONObject("done")
+        val id = item.getString("id")
         if (n <= 0 && !tiny) done.remove(id) else done.put(id, JSONObject().put("n", n).also { if (tiny) it.put("tiny", true) })
+        // When it was finished, for quiet times that open early.
+        if (!done(day, item)) day.optJSONObject("at")?.remove(id)
+        else (day.optJSONObject("at") ?: JSONObject().also { day.put("at", it) }).let { if (!it.has(id)) it.put(id, now) }
+    }
+
+    /** Not removed, and not a one-time task that is finished. */
+    fun current(s: JSONObject, t: JSONObject) = t.optString("end").isEmpty() && !(t.optBoolean("once") && doneKeys(s, t.getString("id")).isNotEmpty())
+
+    /**
+     * When finishing a task opens the apps during a quiet time: 0 for now, null for not today.
+     * A task with minutes needs its timer. A tick proves nothing, so any other task opens them after ten minutes.
+     */
+    fun opensAt(s: JSONObject, today: String, id: String): Long? {
+        val d = day(s, today) ?: return null
+        val it = item(s, today, id)
+        if (it == null) {
+            val t = task(s, id)
+            val hold = s.optJSONObject("hold")
+            return if (t == null || t.optString("end").isNotEmpty() || (hold?.optString("day") == today && hold.optString("id") == id)) null else 0
+        }
+        if (it.optString("type") == "time") {
+            if ((d.optJSONObject("focus")?.optInt(id) ?: 0) >= target(it)) return 0
+            if (!tiny(d, it)) return null
+        }
+        if (!done(d, it)) return null
+        val at = d.optJSONObject("at")?.optLong(id) ?: 0
+        return if (at == 0L) 0 else at + 10 * 60_000
     }
 
     fun focus(s: JSONObject): JSONObject? = s.optJSONObject("focus")
 
-    /** Starts the timer for a task. False when one is already running or the goal is reached. */
+    fun running(s: JSONObject) = focus(s)?.isNull("paused") ?: false
+
+    /** Starts the timer for a task, or continues it if it was paused. False when one is running or the goal is reached. */
     fun start(s: JSONObject, today: String, id: String, now: Long): Boolean {
         val d = day(s, today) ?: return false
         val it = item(s, today, id) ?: return false
+        if (running(s)) return false
+        focus(s)?.let { f ->
+            if (f.getString("id") == id) { f.put("end", now + f.getLong("paused")).put("paused", JSONObject.NULL); return true }
+            if (!save(s, f, spent(f), now)) return false // another task's paused timer ends here
+        }
         val min = minutesLeft(s, d, it)
-        if (focus(s) != null || it.optString("type") != "time" || min == 0) return false
+        if (it.optString("type") != "time" || min == 0) return false
         val block = (s.optJSONArray("block")?.length() ?: 0) > 0
         if (block) s.put("blockOn", true)
         s.put("focus", JSONObject().put("id", id).put("name", it.get("name")).put("color", it.opt("color")).put("key", today)
@@ -138,17 +177,23 @@ object Rules {
         return true
     }
 
-    /** Saves the minutes of a timer that has run out. */
+    private fun spent(f: JSONObject) = ((f.getInt("min") * 60_000L - f.getLong("paused")) / 60_000).toInt()
+
+    /** Saves the minutes of a timer that has run out, or was left paused until its day ended. */
     fun finish(s: JSONObject, today: String, now: Long): Boolean {
         val f = focus(s) ?: return false
-        if (!f.isNull("paused") || f.getLong("end") > now) return false
-        s.put("focus", JSONObject.NULL)
+        return if (f.isNull("paused")) f.getLong("end") <= now && save(s, f, f.getInt("min"), now)
+        else f.getString("key") < today && save(s, f, spent(f), now)
+    }
+
+    /** False when the timer's day is already packed away; the app saves it when it is next opened. */
+    private fun save(s: JSONObject, f: JSONObject, min: Int, now: Long): Boolean {
         val k = f.getString("key")
-        val d = day(s, k)
-        if (d != null && k >= LocalDate.parse(today).minusDays(1).toString()) {
+        val d = day(s, k) ?: return false
+        s.put("focus", JSONObject.NULL)
+        if (min > 0) {
             val id = f.getString("id")
-            val min = f.getInt("min")
-            item(s, k, id)?.let { if (it.optString("type") == "time") set(d, id, count(d, it) + min, tiny(d, it)) }
+            item(s, k, id)?.let { if (it.optString("type") == "time") set(d, it, count(d, it) + min, tiny(d, it), now) }
             val spent = d.optJSONObject("focus") ?: JSONObject().also { d.put("focus", it) }
             spent.put(id, spent.optInt(id) + min)
         }

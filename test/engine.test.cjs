@@ -51,6 +51,21 @@ t('main three and the day after a miss', () => {
   a.ok(!E.missedYesterday(E.fresh('2026-01-02'), '2026-01-02')); a.equal(E.load(JSON.parse(JSON.stringify(E.pack(s, '2026-01-02')))).big, undefined);
   s.quiet = [{ on: true, from: 'x', to: '09:00' }]; a.equal(E.valid(s), null);
 });
+t('a task done today survives being removed or moved to another day', () => {
+  for (const change of [g => { g.end = '2026-12-01'; }, g => { g.days = [0]; }]) {
+    const s = E.fresh('2026-12-01'), g = s.tasks[0]; E.sync(s, '2026-12-01'); s.days['2026-12-01'].done[g.id] = { n: 1 }; change(g); E.sync(s, '2026-12-01');
+    a.equal(E.doneKeys(s, g.id).length, 1); a.equal(s.days['2026-12-01'].items.length, 5); E.sync(s, '2026-12-02'); a.equal(s.days['2026-12-02'].items.length, 4);
+    delete s.days['2026-12-01'].done[g.id]; E.sync(s, '2026-12-01'); a.equal(s.days['2026-12-01'].items.length, 4);
+  }
+});
+t('editing topics stays on the same one', () => {
+  const s = E.fresh('2026-12-01'), l = s.tasks[4]; let k = '2026-12-01';
+  for (let i = 0; i < 4; i++, k = E.addDays(k, 1)) { E.sync(s, k); s.days[k].done[l.id] = { n: 30 }; }
+  const to = x => { l.shift = E.keepTopic(s, l, x, k); l.topics = x; return (E.topic(s, l, k) || {}).now; };
+  a.equal(E.topic(s, l, k).now, 'Certification'); a.equal(to([...l.topics, 'Photography']), 'Certification'); a.equal(to(['Photography', 'Certification', 'Web development']), 'Certification');
+  a.equal(E.topic(s, l, k).next, 'Web development'); a.equal(to(['Photography', 'Drawing', 'Music']), 'Drawing'); a.equal(to([]), undefined); a.equal(to(['One', 'Two']), 'One');
+  l.at = '25x'; a.equal(E.valid(s), null); l.at = '19:00'; a.ok(E.valid(s));
+});
 t('a later start date counts nothing before it', () => {
   const s = E.fresh('2026-12-08'); for (const k of ['2026-12-08', '2026-12-09']) E.sync(s, k);
   E.startOn(s, '2026-12-14'); E.sync(s, '2026-12-09');

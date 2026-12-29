@@ -3,6 +3,7 @@ package com.jayantbaid.roz
 import android.app.AlarmManager
 import android.app.AppOpsManager
 import android.app.Application
+import android.app.NotificationManager
 import android.appwidget.AppWidgetManager
 import android.content.Intent
 import android.graphics.Bitmap
@@ -34,6 +35,7 @@ import org.robolectric.annotation.RealObject
 import org.robolectric.shadows.ShadowSettings
 import java.io.File
 import java.io.FileOutputStream
+import java.time.LocalTime
 
 /** Windows can't rename a file over another, which is how Android finishes a save. Only the tests run there. */
 @Implements(AtomicFile::class)
@@ -109,12 +111,105 @@ class WidgetTest {
         assertEquals("YouTube", Rules.focus(state())!!.getString("id"))
     }
 
-    @Test fun `a timer and a hard moment close the chosen apps`() {
-        val hard = add(Widgets.HARD); val dsa = add("DSA")
-        assertEquals("Choose apps first", shown(hard, R.id.text).text)
+    private fun allowBlocking() {
         shadowOf(app.getSystemService(AppOpsManager::class.java)).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.packageName, AppOpsManager.MODE_ALLOWED)
         ShadowSettings.setCanDrawOverlays(true)
         save(state().put("block", JSONArray(listOf("com.instagram.android")))); Widgets.refresh(app)
+    }
+
+    /** A morning quiet time that is running now and waits for [task]. */
+    private fun quiet(task: String) {
+        fun at(h: Long) = LocalTime.now().plusHours(h).withSecond(0).withNano(0).toString()
+        save(state().put("quiet", JSONArray("""[{"on":true,"from":"${at(-1)}","to":"${at(1)}","unlock":"$task"},{"on":false,"from":"23:00","to":"04:00"}]""")))
+        Quiet.apply(app); assertTrue(FocusGuard.quietRunning(app))
+    }
+    private fun ago(minutes: Int, id: String) = save(state().also { Rules.day(it, today)!!.getJSONObject("at").put(id, System.currentTimeMillis() - minutes * 60_000L) })
+    private fun notes() = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications.map { "${it.extras.getString("android.title")}: ${it.extras.getString("android.text")}" }
+    private fun runGuard() { Robolectric.buildService(FocusGuard::class.java).create(); shadowOf(Looper.getMainLooper()).idle() }
+
+    @Test fun `a tick opens the apps only after ten minutes`() {
+        val gym = add("Gym"); allowBlocking(); quiet("Gym")
+        val end = FocusGuard.quietUntil(app)
+        tap(gym)
+        assertTrue(FocusGuard.quietRunning(app)); assertNotEquals(end, FocusGuard.quietUntil(app))
+        tap(gym); assertEquals("undone, so the full time again", end, FocusGuard.quietUntil(app))
+        tap(gym); ago(11, "Gym"); FocusGuard.openEarly(app, 1); runGuard() // the running blocker notices by itself
+        assertFalse(FocusGuard.quietRunning(app))
+    }
+
+    @Test fun `a task with minutes opens the apps only through its timer`() {
+        Store.settle(app); allowBlocking(); quiet("DSA")
+        Widgets.tap(app, "DSA", true)
+        assertEquals(30, n("DSA")); ago(60, "DSA"); Quiet.apply(app); assertTrue(FocusGuard.quietRunning(app))
+        save(state().also { Rules.day(it, today)!!.put("focus", JSONObject().put("DSA", 30)) }); Quiet.apply(app)
+        assertFalse(FocusGuard.quietRunning(app))
+    }
+
+    @Test fun `removing the task, or moving it to another day today, keeps quiet time`() {
+        Store.settle(app); allowBlocking(); quiet("Gym")
+        val other = JSONArray(listOf((Store.today().dayOfWeek.value + 1) % 7))
+        save(state().also { Rules.task(it, "Gym")!!.put("days", other); it.put("hold", JSONObject().put("day", today).put("id", "Gym")) }); Store.settle(app); Quiet.apply(app)
+        assertTrue(FocusGuard.quietRunning(app))
+        save(state().also { it.remove("hold"); Rules.task(it, "Gym")!!.put("end", today) }); Store.settle(app); Quiet.apply(app)
+        assertTrue(FocusGuard.quietRunning(app))
+        save(state().also { Rules.task(it, "Gym")!!.remove("end") }); Quiet.apply(app) // simply not planned for today
+        assertFalse(FocusGuard.quietRunning(app))
+    }
+
+    @Test fun `the end of a timer says whether the apps are open`() {
+        Store.settle(app); allowBlocking()
+        fun ended() { app.getSharedPreferences("guard", 0).edit().clear().putLong("end", 1).putString("name", "DSA").putStringSet("pkgs", setOf("com.instagram.android")).commit(); runGuard() }
+        ended(); assertTrue(notes().toString(), "Timer finished: DSA is done. Your apps are open again." in notes())
+        quiet(""); ended()
+        assertTrue(notes().toString(), notes().any { it.startsWith("Timer finished: DSA is done. Quiet time goes on until") }); assertTrue(FocusGuard.quietRunning(app))
+    }
+
+    private fun pause(left: Int, day: String = today) = save(state().also { Rules.focus(it)!!.put("paused", left * 60_000).put("key", day) })
+
+    @Test fun `a paused timer continues from its widget, or gives way to another`() {
+        val dsa = add("DSA"); val yt = add("YouTube")
+        tap(dsa); pause(20); Widgets.refresh(app)
+        assertEquals("Paused", shown(dsa, R.id.text).text)
+        tap(dsa)
+        val left = Rules.focus(state())!!.getLong("end") - System.currentTimeMillis()
+        assertTrue(Rules.running(state())); assertTrue(left in 19 * 60_000L..20 * 60_000L); assertNull(shadowOf(app).nextStartedActivity)
+        pause(20); Widgets.refresh(app); tap(yt)
+        assertEquals("YouTube", Rules.focus(state())!!.getString("id")); assertEquals(10, n("DSA"))
+    }
+
+    @Test fun `a forgotten paused timer keeps its minutes when the day ends`() {
+        Store.settle(app); val y = Store.today().minusDays(1).toString()
+        save(state().also { Rules.start(it, today, "DSA", 1) }); pause(10, y)
+        AlarmReceiver().onReceive(app, Intent("newday"))
+        assertNull(Rules.focus(state())); assertEquals(20, Rules.day(state(), y)!!.getJSONObject("focus").getInt("DSA"))
+    }
+
+    @Test fun `a task reminds at its time, and its button starts it`() {
+        Store.settle(app)
+        save(state().also { Rules.task(it, "DSA")!!.put("at", "19:00").put("next", "Problem 3"); Rules.task(it, "Gym")!!.put("at", "07:00") })
+        Reminders.scheduleAll(app)
+        val alarms = shadowOf(app.getSystemService(AlarmManager::class.java))
+        fun set(id: String) = alarms.scheduledAlarms.filter { shadowOf(it.operation).savedIntent.action == "task:$id" }
+        assertEquals(1, set("DSA").size); assertEquals(1, set("Gym").size); assertEquals(0, set("Water").size)
+        assertEquals(LocalTime.of(19, 0), java.time.Instant.ofEpochMilli(set("DSA")[0].triggerAtMs).atZone(java.time.ZoneId.systemDefault()).toLocalTime())
+        fun fire(id: String) = AlarmReceiver().onReceive(app, Intent("task:$id"))
+        val shown = shadowOf(app.getSystemService(NotificationManager::class.java))
+        fire("Water"); fire("gone"); assertEquals(0, shown.size())
+        fire("Gym"); assertEquals("Mark done", shown.getNotification("Gym", 0).actions[0].title)
+        shown.getNotification("Gym", 0).actions[0].actionIntent.send(); shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, n("Gym")); assertNull(shown.getNotification("Gym", 0))
+        fire("Gym"); assertNull("done already", shown.getNotification("Gym", 0))
+        fire("DSA"); assertEquals(listOf("DSA: Start from: Problem 3"), notes().filter { it.startsWith("DSA") })
+        assertEquals("Start 30 min", shown.getNotification("DSA", 0).actions[0].title)
+        shown.getNotification("DSA", 0).actions[0].actionIntent.send(); shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(Rules.running(state())); assertNull(shown.getNotification("DSA", 0))
+        save(state().also { Rules.task(it, "DSA")!!.remove("at") }); Reminders.scheduleAll(app); assertEquals(0, set("DSA").size)
+    }
+
+    @Test fun `a timer and a hard moment close the chosen apps`() {
+        val hard = add(Widgets.HARD); val dsa = add("DSA")
+        assertEquals("Choose apps first", shown(hard, R.id.text).text)
+        allowBlocking()
         tap(dsa)
         assertTrue(FocusGuard.timerRunning(app)); assertEquals(FocusGuard::class.java.name, shadowOf(app).nextStartedService.component!!.className)
         assertEquals(setOf("com.instagram.android"), app.getSharedPreferences("guard", 0).getStringSet("pkgs", null))
@@ -179,7 +274,7 @@ class WidgetTest {
     /** Leaves pictures in app/build/pictures to look at. */
     private fun sheet(name: String) {
         val s = Store.settle(app)!!; val d = app.resources.displayMetrics.density
-        Rules.tap(s, today, "Gym"); Rules.tap(s, today, "Water")
+        Rules.tap(s, today, "Gym", 1); Rules.tap(s, today, "Water", 1)
         val ids = listOf("Gym", "Water", "DSA", "YouTube", Widgets.HARD).map { add(it) }
         fun draw(step: String) {
             val root = LinearLayout(app).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF4A6070.toInt()) }

@@ -31,7 +31,7 @@ class RulesTest {
             val today = c.getString("today")
             if (c.getString("op") == "finish") Rules.finish(s, today, c.getLong("now"))
             Rules.sync(s, today)
-            if (c.getString("op") == "tap") Rules.tap(s, today, c.getString("id"))
+            if (c.getString("op") == "tap") Rules.tap(s, today, c.getString("id"), c.getLong("now"))
             if (c.getString("op") == "start") Rules.start(s, today, c.getString("id"), c.getLong("now"))
             out.put(s)
         }

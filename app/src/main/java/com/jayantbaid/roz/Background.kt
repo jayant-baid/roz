@@ -94,13 +94,6 @@ object Store {
     /** Roz can be set to begin on a later day; until then nothing is counted, reminded or blocked. */
     fun waiting(state: JSONObject) = state.optString("created") > today().toString()
 
-    /** True when this task is finished today, or isn't on today's list at all. */
-    fun unlocked(state: JSONObject, id: String): Boolean {
-        val day = state.optJSONObject("days")?.optJSONObject(today().toString()) ?: return false
-        val item = Rules.item(state, today().toString(), id) ?: return true
-        return Rules.done(day, item)
-    }
-
     /** Days since something was last done, or null if nothing ever was. */
     fun quietDays(state: JSONObject): Long? {
         val last = state.optString("last")
@@ -111,6 +104,8 @@ object Store {
 
 object Reminders {
     private const val CHANNEL = "reminders"
+    /** Starts the alarm name of a task's own reminder. */
+    const val TASK = "task:"
 
     fun channel(c: Context) = c.getSystemService(NotificationManager::class.java)
         .createNotificationChannel(NotificationChannel(CHANNEL, "Reminders", NotificationManager.IMPORTANCE_DEFAULT))
@@ -137,6 +132,16 @@ object Reminders {
         try { // alarms are lost in a restart
             Rules.focus(JSONObject(Store.read(c)))?.let { if (it.isNull("paused") && it.getLong("end") > System.currentTimeMillis()) focus(c, it.getLong("end"), it.getString("name")) }
         } catch (e: Exception) { /* nothing saved yet */ }
+        try {
+            for (t in Rules.objects(JSONObject(Store.read(c)).optJSONArray("tasks"))) {
+                val alarm = alarm(c, TASK + t.getString("id"))
+                val time = try { LocalTime.parse(t.optString("at")) } catch (e: Exception) { null }
+                if (time == null || t.optString("end").isNotEmpty()) { manager.cancel(alarm); continue }
+                var at = LocalDate.now().atTime(time)
+                if (!at.isAfter(LocalDateTime.now().plusSeconds(5))) at = at.plusDays(1)
+                setOnTime(c, manager, at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), alarm)
+            }
+        } catch (e: Exception) { /* nothing saved yet */ }
         val settings = try { JSONObject(Store.read(c)).getJSONObject("settings") } catch (e: Exception) { return }
         try {
             val state = JSONObject(Store.read(c))
@@ -157,7 +162,42 @@ object Reminders {
     fun focus(c: Context, at: Long, name: String) {
         val manager = c.getSystemService(AlarmManager::class.java)
         if (at <= 0) manager.cancel(alarm(c, "focus"))
-        else setOnTime(c, manager, at, alarm(c, "focus", name))
+        else {
+            c.getSystemService(NotificationManager::class.java).cancel("focus".hashCode()) // the last timer's, so this one makes a sound
+            setOnTime(c, manager, at, alarm(c, "focus", name))
+        }
+    }
+
+    /** One task's own reminder, with a button that starts or ticks it. Quiet when it is done or not for today. */
+    fun task(c: Context, state: JSONObject, id: String) {
+        val today = Store.today()
+        val day = Rules.day(state, "$today") ?: return
+        val it = Rules.item(state, "$today", id) ?: return
+        val t = Rules.task(state, id) ?: return
+        val focus = Rules.focus(state)
+        if (t.optString("at").isEmpty() || t.optString("end").isNotEmpty() || Rules.done(day, it) || (Rules.running(state) && focus?.optString("id") == id)) return
+        val manager = c.getSystemService(NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled()) return
+        manager.createNotificationChannel(NotificationChannel("tasks", "Task reminders", NotificationManager.IMPORTANCE_HIGH))
+        val timed = it.optString("type") == "time" && !Rules.low(day, it)
+        val min = Rules.minutesLeft(state, day, it)
+        val text = if (Rules.low(day, it)) it.getString("tiny") else if (timed && t.optString("next").isNotEmpty()) "Start from: ${t.getString("next")}" else t.optString("cue").ifEmpty { if (timed) "$min minutes, apps closed" else "It is time" }
+        val note = Notification.Builder(c, "tasks").setSmallIcon(R.drawable.ic_notify).setContentTitle(it.getString("name")).setContentText(text)
+            .setContentIntent(open(c, id)).setAutoCancel(true)
+            .setTimeoutAfter(today.plusDays(1).atTime(4, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() - System.currentTimeMillis())
+        if (!timed || !Rules.running(state)) note.addAction(Notification.Action.Builder(null, if (timed) "Start $min min" else if (it.optString("type") == "count" && !Rules.low(day, it)) "Add one" else "Mark done", Widgets.tapIntent(c, id)).build())
+        manager.notify(id, 0, note.build())
+    }
+
+    /** Takes away reminders for tasks that are done by now. */
+    fun tidy(c: Context, state: JSONObject) {
+        val today = Store.today().toString()
+        val manager = c.getSystemService(NotificationManager::class.java)
+        for (n in manager.activeNotifications) {
+            val id = n.tag ?: continue
+            val it = Rules.item(state, today, id)
+            if (it == null || Rules.done(Rules.day(state, today)!!, it)) manager.cancel(id, 0)
+        }
     }
 
     fun show(c: Context, kind: String, title: String, text: String) {
@@ -165,7 +205,7 @@ object Reminders {
         if (!manager.areNotificationsEnabled()) return
         channel(c)
         manager.notify(kind.hashCode(), Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_notify)
-            .setContentTitle(title).setContentText(text).setContentIntent(open(c)).setAutoCancel(true).build())
+            .setContentTitle(title).setContentText(text).setContentIntent(open(c)).setAutoCancel(true).setOnlyAlertOnce(kind == "focus").build())
     }
 }
 
@@ -194,11 +234,15 @@ object Quiet {
         try {
             val state = JSONObject(Store.read(c))
             if (FocusGuard.timerRunning(c)) { FocusGuard.resume(c); return }
-            val open = if (Store.waiting(state)) emptyList() else windows(state).filter { it != null && (it.unlock.isEmpty() || !Store.unlocked(state, it.unlock)) }
-            val quiet = activeEnd(open, LocalDateTime.now())?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli() ?: 0L
+            val now = LocalDateTime.now()
+            val opens = windows(state).filterNotNull().associateWith { if (it.unlock.isEmpty()) null else Rules.opensAt(state, Store.today().toString(), it.unlock) }
+            val shut = if (Store.waiting(state)) emptyList() else opens.filter { (_, at) -> at == null || at > System.currentTimeMillis() }.keys.toList()
+            val quiet = activeEnd(shut, now)?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli() ?: 0L
+            // Set only when nothing else would still keep the apps closed.
+            val early = if (activeEnd(shut.filter { opens[it] == null }, now) != null) 0L else shut.filter { activeEnd(listOf(it), now) != null }.mapNotNull { opens[it] }.maxOrNull() ?: 0L
             val end = maxOf(quiet, FocusGuard.hardUntil(c))
             val pkgs = state.optJSONArray("block")?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
-            if (end > System.currentTimeMillis() && pkgs.isNotEmpty()) { if (!FocusGuard.alreadyQuiet(c, end, pkgs)) FocusGuard.start(c, end, "Quiet time", pkgs, true) }
+            if (end > System.currentTimeMillis() && pkgs.isNotEmpty()) { if (!FocusGuard.alreadyQuiet(c, end, pkgs)) FocusGuard.start(c, end, "Quiet time", pkgs, true); FocusGuard.openEarly(c, if (early < end) early else 0L) }
             else if (FocusGuard.quietRunning(c)) FocusGuard.halt(c)
         } catch (e: Exception) { /* nothing saved yet, or Android refused a background start; tried again at the next alarm */ }
     }
@@ -227,7 +271,9 @@ class AlarmReceiver : BroadcastReceiver() {
         val kind = intent.action
         try {
             val state = Store.settle(c) ?: JSONObject(Store.read(c))
-            if (kind == "start") {
+            if (kind?.startsWith(Reminders.TASK) == true) {
+                Reminders.task(c, state, kind.removePrefix(Reminders.TASK))
+            } else if (kind == "start") {
                 Reminders.show(c, kind, "Today is day one", "Open Roz and begin with one small task.")
             } else if (kind == "focus") {
                 Reminders.show(c, kind, "Timer finished", "${intent.getStringExtra("name")} is done. Your minutes are saved.")

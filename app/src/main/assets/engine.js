@@ -26,8 +26,19 @@
   // A rotating task moves on only after it is done, so a missed day never skips a topic.
   function topic(s, t, k) {
     if (!t.topics || !t.topics.length) return null;
-    const i = doneKeys(s, t.id).filter(x => x < k).length;
+    const i = doneKeys(s, t.id).filter(x => x < k).length + (t.shift || 0);
     return { now: t.topics[i % t.topics.length], next: t.topics[(i + 1) % t.topics.length] };
+  }
+  // After the topics are edited, stay on the same topic. Without this the count above points somewhere else.
+  function keepTopic(s, t, topics, k) {
+    const was = topic(s, t, k), n = topics.length;
+    if (!n) return 0;
+    const old = was ? t.topics.indexOf(was.now) : 0, at = was && topics.includes(was.now) ? topics.indexOf(was.now) : Math.min(old, n - 1);
+    return (((at - doneKeys(s, t.id).filter(x => x < k).length) % n) + n) % n;
+  }
+  // Remembers when a task was finished today, for quiet times that open early.
+  function mark(day, it, now) {
+    if (isDone(day, it)) { day.at = day.at || {}; day.at[it.id] = day.at[it.id] || now; } else if (day.at) delete day.at[it.id];
   }
   function snapshot(s, k) {
     return s.tasks.filter(t => scheduled(s, t, k)).map(t => {
@@ -35,12 +46,14 @@
       return { id: t.id, name: tp ? tp.now : t.name, group: tp ? t.name : '', next: tp ? tp.next : '', color: t.color, icon: t.icon, type: t.type, target: t.target, unit: t.unit, tiny: t.tiny, once: !!t.once };
     });
   }
-  // Today's list always follows the current tasks. Yesterday's is made once, then kept as it was.
+  // Today's list always follows the current tasks, but keeps what is already done today.
+  // Yesterday's is made once, then kept as it was.
   function sync(s, today) {
     const y = addDays(today, -1);
     if (!s.days[y] && y >= s.created) s.days[y] = { items: snapshot(s, y), done: {} };
     if (!s.days[today]) s.days[today] = { items: [], done: {} };
-    s.days[today].items = snapshot(s, today);
+    const d = s.days[today], now = snapshot(s, today);
+    d.items = now.concat(d.items.filter(o => !now.some(n => n.id === o.id) && isDone(d, o)));
   }
   // The three that make a good day: the first three tasks that aren't counters or marked extra.
   function core(s, items) {
@@ -100,7 +113,7 @@
   // Accepts only a well-formed backup; returns null otherwise.
   function valid(o) {
     const key = k => /^\d{4}-\d\d-\d\d$/.test(k), obj = x => x && typeof x === 'object' && !Array.isArray(x), num = x => x === undefined || Number.isFinite(x);
-    const item = t => obj(t) && typeof t.id === 'string' && typeof t.name === 'string' && num(t.color) && num(t.target) && num(t.aim) && ['check', 'count', 'time'].includes(t.type);
+    const item = t => obj(t) && typeof t.id === 'string' && typeof t.name === 'string' && num(t.color) && num(t.target) && num(t.aim) && num(t.shift) && (t.at === undefined || /^\d\d:\d\d$/.test(t.at)) && ['check', 'count', 'time'].includes(t.type);
     const time = r => obj(r) && typeof r.on === 'boolean' && /^\d\d:\d\d$/.test(r.time);
     if (!obj(o) || o.v !== 1 || !key(o.created) || !obj(o.days) || !Array.isArray(o.tasks) || !Array.isArray(o.affirmations)) return null;
     if (!o.tasks.every(t => item(t) && key(t.start)) || !o.affirmations.every(a => typeof a === 'string')) return null;
@@ -144,6 +157,6 @@
     return s;
   }
   const load = o => { try { return valid(unpack(o)); } catch (e) { return null; } };
-  const api = { fmt, parse, addDays, diff, dayKey, editable, uid, target, rec, isDone, frac, showedUp, doneKeys, scheduled, topic, sync, gap, needsComeback, stats, habit, score, fresh, valid, pack, unpack, load, core, missedYesterday, startOn };
+  const api = { fmt, parse, addDays, diff, dayKey, editable, uid, target, rec, isDone, frac, showedUp, doneKeys, scheduled, topic, keepTopic, mark, sync, gap, needsComeback, stats, habit, score, fresh, valid, pack, unpack, load, core, missedYesterday, startOn };
   if (typeof module !== 'undefined') module.exports = api; else root.E = api;
 })(this);

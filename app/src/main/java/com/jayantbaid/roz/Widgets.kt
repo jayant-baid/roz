@@ -42,6 +42,7 @@ object Widgets {
     fun refresh(c: Context, saved: JSONObject? = null) {
         val state = saved ?: try { JSONObject(Store.read(c)) } catch (e: Exception) { null }
         RozWidget.refresh(c, state)
+        if (state != null) try { Reminders.tidy(c, state) } catch (e: Exception) { /* only leaves a reminder up */ }
         val manager = AppWidgetManager.getInstance(c) ?: return
         for (id in ids(c)) manager.updateAppWidget(id, views(c, state, id, manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH) >= 150))
     }
@@ -51,10 +52,13 @@ object Widgets {
     /** A tap, with Roz closed. [tick] marks a timed task done instead of starting its timer. */
     fun tap(c: Context, task: String, tick: Boolean) {
         if (task == HARD) { FocusGuard.hardMoment(c); return }
+        c.getSystemService(android.app.NotificationManager::class.java).cancel(task, 0)
         var started = false
         val state = Store.settle(c) { s, today ->
             val timed = Rules.item(s, today, task)?.let { it.optString("type") == "time" && !Rules.low(Rules.day(s, today)!!, it) } ?: false
-            if (timed && !tick) started = Rules.start(s, today, task, System.currentTimeMillis()) else Rules.tap(s, today, task)
+            val paused = !Rules.running(s) && Rules.focus(s)?.optString("id") == task
+            val now = System.currentTimeMillis()
+            if ((timed || paused) && !tick) started = Rules.start(s, today, task, now) else Rules.tap(s, today, task, now)
         }
         val focus = state?.let { Rules.focus(it) }
         if (started && focus != null) {
@@ -69,6 +73,8 @@ object Widgets {
     private fun act(c: Context, action: String, task: String, mutable: Boolean = false): PendingIntent = PendingIntent.getBroadcast(
         c, "$action$task".hashCode(), Intent(c, TaskWidget::class.java).setAction(action).putExtra("task", task),
         PendingIntent.FLAG_UPDATE_CURRENT or if (mutable && Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else if (mutable) 0 else PendingIntent.FLAG_IMMUTABLE)
+
+    fun tapIntent(c: Context, task: String) = act(c, TaskWidget.TAP, task)
 
     private fun setup(c: Context, widget: Int): PendingIntent = PendingIntent.getActivity(
         c, widget, Intent(c, WidgetSetup::class.java).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widget).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
@@ -117,7 +123,7 @@ object Widgets {
         val tap = act(c, TaskWidget.TAP, id)
         if (focus != null && focus.optString("id") == id) {
             val end = if (focus.isNull("paused")) focus.getLong("end") else 0
-            return Look(it.getString("name"), if (end == 0L) "Paused" else "", Reminders.open(c, MainActivity.TIMER), "play", color, 1f, until = end)
+            return Look(it.getString("name"), if (end == 0L) "Paused" else "", if (end == 0L) tap else Reminders.open(c, MainActivity.TIMER), "play", color, 1f, until = end)
         }
         val text = when {
             Rules.tiny(d, it) && n < g -> "Small version done"
@@ -129,7 +135,7 @@ object Widgets {
             else -> t.optString("cue").ifEmpty { "Tap when done" }
         }
         val click = when {
-            type == "time" && !low -> if (focus != null) Reminders.open(c, MainActivity.TIMER) else if (left > 0) tap else open
+            type == "time" && !low -> if (Rules.running(s)) Reminders.open(c, MainActivity.TIMER) else if (left > 0) tap else open
             type == "count" && n >= g && !low -> open
             else -> tap
         }
@@ -246,7 +252,7 @@ class WidgetSetup : Activity() {
         val state = Store.settle(this)
         list.addView(text(if (state == null) "Open Roz once first" else "Choose a task", 24f, R.color.ink).apply { setPadding(px(20), 0, px(20), px(12)) })
         if (state != null) {
-            Rules.objects(state.optJSONArray("tasks")).filter { it.optString("end").isEmpty() }.forEach {
+            Rules.objects(state.optJSONArray("tasks")).filter { Rules.current(state, it) }.forEach {
                 row(it.getString("name"), when (it.optString("type")) { "time" -> "Tap starts the timer"; "count" -> "Tap adds one"; else -> "Tap marks it done" }, it.optString("icon"), it.getString("id"))
             }
             row("Hard moment", "Tap closes your blocked apps for 15 minutes", "heart", Widgets.HARD)
