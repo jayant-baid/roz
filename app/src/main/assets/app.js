@@ -285,8 +285,18 @@ function noteSheet() {
 }
 function settings() {
   const r = (k, l) => `<div class="row"><span>${l}</span><input class="in" style="width:124px;min-height:44px;padding:8px 12px;font-size:15px" type="time" data-time="${k}" value="${esc(S.settings[k].time)}" aria-label="${l} time"><button class="sw" role="switch" aria-checked="${S.settings[k].on}" aria-label="${l}" data-a="rem" data-k="${k}"></button></div>`;
-  sheet(`<h2>Settings</h2>${r('morning', 'Morning reminder')}${r('evening', 'Evening reminder')}${waiting() || !E.stats(S, today).total ? row('startDate', 'caret-right', 'Start date') : ''}${row('quiet', 'lock-simple', 'Quiet times')}${N ? row('widget', 'plus', 'Add home screen widgets') : ''}${row('backup', 'download-simple', 'Save a backup')}${row('restore', 'upload-simple', 'Restore a backup')}<p class="dim sm" style="margin-top:8px">A new list starts at 4 AM. You can fix yesterday for one day, then it locks.</p>`, 'settings');
+  sheet(`<h2>Settings</h2>${r('morning', 'Morning reminder')}${r('evening', 'Evening reminder')}${waiting() || !E.stats(S, today).total ? row('startDate', 'caret-right', 'Start date') : ''}${row('quiet', 'lock-simple', 'Quiet times')}${N ? row('widget', 'plus', 'Add home screen widgets') : ''}${N ? row('auto', 'arrow-counter-clockwise', `Automatic backup<br><span class="dim sm">${autoText()}</span>`) : ''}${row('backup', 'download-simple', 'Save a backup')}${row('restore', 'upload-simple', 'Restore a backup')}<p class="dim sm" style="margin-top:8px">A new list starts at 4 AM. You can fix yesterday for one day, then it locks.</p>`, 'settings');
 }
+const auto = () => JSON.parse(N.autoBackup());
+const EVERY = [[7, 'Weekly'], [30, 'Monthly'], [90, 'Quarterly']];
+function autoText() { const w = auto(); return w.failed ? (w.on ? 'Did not work. Tap to fix' : 'Stopped. Tap to choose a place again') : w.on ? `${EVERY.find(e => e[0] === w.every)[1]}${w.last ? `, last saved ${fmtD(w.last, { day: 'numeric', month: 'long' })}` : ''}` : 'Off'; }
+function autoSheet() {
+  const w = auto(), last = w.last && fmtD(w.last, { day: 'numeric', month: 'long' }), place = w.place ? ` in ${esc(w.place)}` : '';
+  sheet(`<h2>Automatic backup</h2><p class="dim">${w.failed ? (w.on ? `The last try${place} did not work. Roz tries again every day.` : 'Roz could not read its saved data, so it stopped before replacing your backup. Restore that backup first, then choose a place again.') : w.on ? `Kept${place}.${last ? ` Last saved ${last}.` : ''}` : 'Roz keeps everything in one file and replaces it each time. Choose a place in Google Drive, under the account you want, so you still have it if you lose this phone.'}</p>
+  <span class="lb">How often</span><div class="opt">${EVERY.map(([d, l]) => `<button data-a="autoEvery" data-n="${d}" aria-pressed="${w.every === d}">${l}</button>`).join('')}</div>
+  ${w.on ? '<button class="btn" data-a="autoNow">Save now</button><button class="btn q" data-a="autoChoose">Change place or account</button><button class="btn n" data-a="autoOff">Turn off</button>' : '<button class="btn" data-a="autoChoose">Choose a place</button><button class="btn n" data-a="close">Not now</button>'}`, 'auto');
+}
+window.rozAuto = m => { toast(m); if (sheetName === 'auto') autoSheet(); };
 const quiet = () => (S.quietNext && S.quietNext.q) || S.quiet || [{ on: false, from: '06:30', to: '09:00' }, { on: false, from: '23:00', to: '04:00' }];
 function quietSheet() {
   const t = (i, k, v) => `<input class="in" type="time" data-q="${i}" data-k="${k}" value="${esc(v)}" aria-label="${i ? 'Night' : 'Morning'} ${k}">`;
@@ -351,10 +361,12 @@ const A = {
     const o = Object.assign({}, t, { name, tiny: t.tiny.trim(), cue: t.cue.trim(), at: /^\d\d:\d\d$/.test(t.at) ? t.at : undefined, unit: t.unit.trim(), target: Math.min(999, Math.max(1, Math.round(+t.target) || 1)), aim: t.type === 'time' && Math.round(+t.aim) > +t.target ? Math.min(600, Math.round(+t.aim)) : undefined, topics: t.once ? [] : t.topics.split('\n').map(x => x.trim()).filter(Boolean), days: t.once ? [] : t.days });
     if (o.note) { S.notes = notes().filter(n => n.id !== o.note); delete o.note; }
     if (t.id) {
-      const x = task(t.id), listed = () => S.days[today].items.some(i => i.id === t.id), was = listed();
+      const x = task(t.id), listed = () => S.days[today].items.some(i => i.id === t.id), was = listed(), day = S.days[today], open = !was || E.isDone(day, day.items.find(i => i.id === t.id));
+      const easier = o.type !== x.type || o.target < x.target;
       if (JSON.stringify(x.topics || []) !== JSON.stringify(o.topics)) o.shift = E.keepTopic(S, x, o.topics, today);
       Object.assign(x, o); E.sync(S, today);
-      if (was && !listed()) S.hold = { day: today, id: t.id }; // moving a task to another day doesn't end today's quiet time
+      // Making the task easier or moving it doesn't open the apps sooner today.
+      if (!open && (easier || !listed()) && (S.quiet || []).some(q => q.on && q.unlock === t.id)) { S.hold = { day: today, id: t.id }; toast('For opening apps early, this counts from tomorrow.'); }
     } else { o.id = E.uid(); o.start = waiting() ? S.created : today; S.tasks.push(o); if (S.days[today].pick) S.days[today].pick.push(o.id); }
     save(); close(); render(); if (N) { if (o.at) N.askNotify(); N.reschedule(); }
   },
@@ -385,11 +397,20 @@ const A = {
   noteTask: e => { const n = notes().find(x => x.id === e.id); A.add(); Object.assign(draft, { name: n.text.slice(0, 60), once: true, note: n.id }); form(); },
   well: () => write('What went well?', 'One small thing is enough.', S.days[viewKey].well, 'wellSave', 'I opened the DSA sheet'), wellSave: () => { const v = wrote(), d = S.days[viewKey]; if (E.editable(viewKey, today)) { if (v) d.well = v; else delete d.well; } save(); close(); render(); },
   next: e => write('Where will you start next time?', '', task(e.id).next, 'nextSave', 'Problem 3, try two pointers', 'Cancel', `data-id="${esc(e.id)}"`), nextSave: e => { const t = task(e.id); if (t) t.next = wrote(); save(); close(); render(); },
+  auto: autoSheet, autoChoose: () => N.autoChoose(), autoNow: () => { toast('Saving'); N.autoNow(); }, autoOff: () => { N.autoOff(); autoSheet(); toast('Automatic backup is off. The file stays where it is.'); }, autoEvery: e => { N.autoEvery(+e.n); autoSheet(); },
   widget: () => sheet(`<h2>Add a widget</h2><p class="dim">Tap a widget to tick a task or start its timer. Roz stays closed.</p>${S.tasks.filter(current).map(t => `<button class="row" data-a="pin" data-id="${esc(t.id)}" style="min-height:64px">${tile(t)}<span>${esc(t.name)}</span>${ic('plus')}</button>`).join('')}<button class="row" data-a="pin" data-id="#hard" style="min-height:64px"><span class="tile" style="--c:${COL[3]}">${ic('h:heart')}</span><span>Hard moment<br><small class="dim sm">Closes your blocked apps for 15 minutes</small></span>${ic('plus')}</button><button class="row" data-a="pin" data-id="" style="min-height:64px"><span class="tile" style="--c:${COL[1]}">${ic('f:check-circle')}</span><span>Today's list</span>${ic('plus')}</button><button class="btn" data-a="close">Done</button>`, 'widget'),
   pin: e => N.pinWidget(e.id),
   backup: () => { const j = JSON.stringify(E.pack(S, today)), n = `roz-backup-${today}.json`; if (N) N.exportFile(n, j); else { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([j], { type: 'application/json' })); a.download = n; a.click(); } },
   restore: () => { if (N) N.importFile(); else { const i = document.createElement('input'); i.type = 'file'; i.onchange = async () => window.rozImport(await i.files[0].text()); i.click(); } },
-  doRestore: () => { if (!incoming) return; S = incoming; S.focus = null; incoming = null; viewKey = today; page = null; save(); guard(); if (N) N.reschedule(); close(); render(); toast('Backup restored'); greet(); }
+  doRestore: () => { if (!incoming) return;
+    const was = S; S = incoming; S.focus = null; incoming = null;
+    // As with any change to quiet times, what the backup says about them starts tomorrow.
+    if (was.created <= today && (was.quiet || []).some(q => q.on)) {
+      const next = (S.quietNext && S.quietNext.q) || S.quiet || was.quiet.map(q => Object.assign({}, q, { on: false }));
+      S.quiet = was.quiet; delete S.quietNext; if (JSON.stringify(next) !== JSON.stringify(S.quiet)) S.quietNext = { day: E.addDays(today, 1), q: next };
+      S.block = [...new Set([...(was.block || []), ...(S.block || [])])]; if (was.hold) S.hold = was.hold;
+    }
+    viewKey = today; page = null; save(); guard(); if (N) N.reschedule(); close(); render(); toast('Backup restored'); greet(); }
 };
 function rollover() { const k = E.dayKey(); if (k === today) return; today = viewKey = k; picks = []; page = null; close(); endStale(); save(); render(); greet(); }
 /* ---------- Hold a task and slide it to a new place ---------- */

@@ -8,6 +8,7 @@ A personal daily task and focus app for Android. It works offline, has no intern
 - **Hard moment:** closes the chosen apps for 15 minutes.
 - **Widgets:** one for each task. A tap ticks it, adds one or starts its timer with your apps blocked, and Roz stays closed. There is also one for Hard moment and one for today's list.
 - **Reminders:** a time for each task, with a button that starts it, plus morning and evening ones.
+- **Automatic backup:** weekly, monthly or quarterly, to one file you choose, which can be in Google Drive.
 - **Affirmations, notes for later and progress.**
 
 ## Install

@@ -103,7 +103,8 @@ class FocusGuard : Service() {
         Store.settle(this)
         Widgets.refresh(this)
         Quiet.apply(this) // a timer may end inside a quiet time
-        if (timer != null) Reminders.show(this, "focus", "Timer finished", if (quietRunning(this)) "$timer is done. Quiet time goes on until ${quietUntil(this)}." else "$timer is done. Your apps are open again.")
+        // With Roz on screen, the app itself says so, and it hasn't saved the minutes yet that may open the apps.
+        if (timer != null && !MainActivity.visible) Reminders.show(this, "focus", "Timer finished", if (quietRunning(this)) "$timer is done. Quiet time goes on until ${quietUntil(this)}." else "$timer is done. Your apps are open again.")
         if (p.getLong("end", 0) > System.currentTimeMillis()) handler.postDelayed(tick, 700) else stopSelf()
     }
 

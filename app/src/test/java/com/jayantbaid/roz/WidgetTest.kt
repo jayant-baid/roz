@@ -8,6 +8,7 @@ import android.appwidget.AppWidgetManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.net.Uri
 import android.os.Looper
 import android.os.Process
 import android.util.AtomicFile
@@ -33,6 +34,7 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.annotation.RealObject
 import org.robolectric.shadows.ShadowSettings
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.time.LocalTime
@@ -162,6 +164,55 @@ class WidgetTest {
         ended(); assertTrue(notes().toString(), "Timer finished: DSA is done. Your apps are open again." in notes())
         quiet(""); ended()
         assertTrue(notes().toString(), notes().any { it.startsWith("Timer finished: DSA is done. Quiet time goes on until") }); assertTrue(FocusGuard.quietRunning(app))
+        // On screen, Roz ends the timer itself. This can't know yet whether that opens the apps, so it says nothing.
+        app.getSystemService(NotificationManager::class.java).cancelAll()
+        val screen = Robolectric.buildActivity(MainActivity::class.java).create().start(); ended(); screen.stop()
+        assertTrue(notes().toString(), notes().none { it.startsWith("Timer") })
+    }
+
+    @Test fun `making the task easier today does not open the apps sooner`() {
+        Store.settle(app); allowBlocking(); quiet("DSA")
+        save(state().also { Rules.task(it, "DSA")!!.put("target", 1); it.put("hold", JSONObject().put("day", today).put("id", "DSA")) }); Store.settle(app)
+        save(state().also { Rules.day(it, today)!!.put("focus", JSONObject().put("DSA", 1)) }); Quiet.apply(app)
+        assertTrue(FocusGuard.quietRunning(app))
+        save(state().also { it.getJSONObject("hold").put("day", "2026-01-01") }); Quiet.apply(app)
+        assertFalse(FocusGuard.quietRunning(app))
+    }
+
+    private val file = Uri.parse("content://drive/roz.json")
+    private var saved = ByteArrayOutputStream()
+    private fun place(works: Boolean) = shadowOf(app.contentResolver).run {
+        registerOutputStreamSupplier(file) { if (works) ByteArrayOutputStream().also { saved = it } else throw java.io.IOException("offline") }
+        registerInputStreamSupplier(file) { saved.toByteArray().inputStream() }
+    }
+    private fun backup() = JSONObject(Backup.status(app))
+    private fun lastWas(days: Long) = app.getSharedPreferences("backup", 0).edit().putString("last", Store.today().minusDays(days).toString()).commit()
+
+    @Test fun `a backup is written as often as chosen`() {
+        Store.settle(app); assertFalse(Backup.due(app)); assertFalse(Backup.run(app))
+        place(true); assertTrue(Backup.choose(app, file)); assertTrue(Backup.due(app))
+        assertTrue(Backup.run(app)); assertEquals(Store.read(app), saved.toString()); assertEquals(today, backup().getString("last"))
+        assertFalse(Backup.due(app)); lastWas(6); assertFalse(Backup.due(app)); lastWas(7); assertTrue(Backup.due(app))
+        saved.reset(); AlarmReceiver().onReceive(app, Intent("newday"))
+        for (i in 1..50) { if (!Backup.due(app)) break; Thread.sleep(100) }
+        assertEquals(Store.read(app), saved.toString())
+        for (every in listOf(30, 90)) { Backup.setEvery(app, every); lastWas(every - 1L); assertFalse(Backup.due(app)); lastWas(every.toLong()); assertTrue(Backup.due(app)) }
+        Backup.setEvery(app, 0); Backup.choose(app, file); assertEquals(90, backup().getInt("every"))
+        Backup.off(app); assertFalse(backup().getBoolean("on")); assertFalse(Backup.due(app))
+    }
+
+    @Test fun `a failed backup says so once and is tried again`() {
+        Store.settle(app); place(false); Backup.choose(app, file)
+        assertFalse(Backup.run(app)); assertTrue(backup().getBoolean("failed")); assertTrue(Backup.due(app)); assertEquals(1, notes().size)
+        app.getSystemService(NotificationManager::class.java).cancelAll(); assertFalse(Backup.run(app)); assertEquals(0, notes().size)
+        place(true); assertTrue(Backup.run(app)); assertFalse(backup().getBoolean("failed")); assertFalse(Backup.due(app))
+    }
+
+    @Test fun `a broken or empty state never replaces a good backup`() {
+        Store.settle(app); place(true); Backup.choose(app, file); Backup.run(app); val good = saved.toString()
+        File(app.filesDir, "state.json").writeText("{broken"); assertFalse(Backup.run(app)); assertEquals(good, saved.toString())
+        Store.keepBad(app); save(JSONObject().put("tasks", JSONArray())) // what the screens do next: start again from nothing
+        assertFalse(Backup.due(app)); assertFalse(Backup.run(app)); assertEquals(good, saved.toString()); assertTrue(backup().getBoolean("failed"))
     }
 
     private fun pause(left: Int, day: String = today) = save(state().also { Rules.focus(it)!!.put("paused", left * 60_000).put("key", day) })

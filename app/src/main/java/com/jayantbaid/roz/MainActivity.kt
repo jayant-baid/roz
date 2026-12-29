@@ -54,7 +54,14 @@ class MainActivity : Activity() {
         if (state == null) place(intent)
         web.loadUrl("file:///android_asset/index.html")
         Reminders.scheduleAll(this)
+        if (Backup.due(this)) Thread { Backup.run(applicationContext) }.start()
     }
+
+    /** Saves a backup now and tells the settings screen how it went. */
+    private fun backUp() = Thread {
+        val ok = Backup.run(applicationContext)
+        runOnUiThread { if (!isDestroyed) js("rozAuto", if (ok) "Backup saved" else "The backup could not be saved there. Try another place.") }
+    }.start()
 
     private fun place(i: Intent) {
         if (i.action != Intent.ACTION_MAIN && i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) openAt = i.action
@@ -100,6 +107,8 @@ class MainActivity : Activity() {
                 val out = contentResolver.openOutputStream(uri, "wt") ?: throw IllegalStateException("no stream")
                 out.use { it.write(Store.read(this).toByteArray()) }
                 js("rozToast", "Backup saved")
+            } else if (code == AUTO) {
+                if (Backup.choose(this, uri)) backUp() else js("rozAuto", "That place can't be used for automatic backups. Try another one.")
             } else if (code == IMPORT) {
                 val input = contentResolver.openInputStream(uri) ?: throw IllegalStateException("no stream")
                 val bytes = input.use { s ->
@@ -208,12 +217,24 @@ class MainActivity : Activity() {
             if (!Widgets.pin(this@MainActivity, task)) js("rozToast", "Long-press your home screen and choose Widgets.")
         }
 
+        @JavascriptInterface fun autoBackup(): String = Backup.status(this@MainActivity)
+
+        @JavascriptInterface fun autoChoose() =
+            pick(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json").putExtra(Intent.EXTRA_TITLE, "roz-backup.json").addFlags(Backup.FLAGS), AUTO)
+
+        @JavascriptInterface fun autoNow() = backUp()
+
+        @JavascriptInterface fun autoEvery(days: Int) = Backup.setEvery(this@MainActivity, days)
+
+        @JavascriptInterface fun autoOff() = Backup.off(this@MainActivity)
+
         @JavascriptInterface fun importFile() = pick(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), IMPORT)
     }
 
     companion object {
         private const val EXPORT = 10
         private const val IMPORT = 11
+        private const val AUTO = 12
         private const val MAX_IMPORT = 10_000_000
 
         /** Places a widget can open, besides a task's own page. */

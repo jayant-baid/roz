@@ -78,6 +78,7 @@ object Store {
     }
 
     @Synchronized fun keepBad(c: Context) {
+        Backup.stop(c)
         if (file(c).exists()) file(c).copyTo(File(c.filesDir, "state-unreadable-${System.currentTimeMillis()}.json"), true)
     }
 
@@ -292,6 +293,10 @@ class AlarmReceiver : BroadcastReceiver() {
         }
         Reminders.scheduleAll(c)
         Widgets.refresh(c)
+        if (kind == "newday" && Backup.due(c)) {
+            val wait: PendingResult? = goAsync()
+            Thread { try { Backup.run(c) } finally { wait?.finish() } }.start()
+        }
     }
 }
 

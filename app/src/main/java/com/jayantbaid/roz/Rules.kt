@@ -140,12 +140,10 @@ object Rules {
      */
     fun opensAt(s: JSONObject, today: String, id: String): Long? {
         val d = day(s, today) ?: return null
+        // Moved to another day or made easier today: that counts from tomorrow.
+        if (s.optJSONObject("hold")?.let { it.optString("day") == today && it.optString("id") == id } == true) return null
         val it = item(s, today, id)
-        if (it == null) {
-            val t = task(s, id)
-            val hold = s.optJSONObject("hold")
-            return if (t == null || t.optString("end").isNotEmpty() || (hold?.optString("day") == today && hold.optString("id") == id)) null else 0
-        }
+        if (it == null) return if (task(s, id)?.optString("end")?.isEmpty() == true) 0 else null
         if (it.optString("type") == "time") {
             if ((d.optJSONObject("focus")?.optInt(id) ?: 0) >= target(it)) return 0
             if (!tiny(d, it)) return null
