@@ -101,6 +101,8 @@ class FocusGuard : Service() {
             if (!p.getBoolean("quiet", false)) Reminders.show(this, "focus", "Timer finished", "${p.getString("name", "Focus")} is done. Your apps are open again.")
             p.edit().clear().commit()
         }
+        Store.settle(this)
+        Widgets.refresh(this)
         Quiet.apply(this) // a timer may end inside a quiet time
         if (p.getLong("end", 0) > System.currentTimeMillis()) handler.postDelayed(tick, 700) else stopSelf()
     }
@@ -222,6 +224,9 @@ class FocusGuard : Service() {
         fun hardMoment(c: Context) {
             limits(c).edit().putLong("hard", System.currentTimeMillis() + 15 * 60_000).commit()
             Quiet.apply(c)
+            Widgets.refresh(c)
+            // The widget counts down, so it needs drawing again at the end.
+            c.getSystemService(android.app.AlarmManager::class.java).setAndAllowWhileIdle(android.app.AlarmManager.RTC_WAKEUP, hardUntil(c) + 500, Reminders.alarm(c, "hardend"))
         }
 
         /** Two passes for each quiet time, told apart by when it ends. */

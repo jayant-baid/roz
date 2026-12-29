@@ -22,7 +22,7 @@ let today = E.dayKey(), tab = 'today', viewKey = today, page = null, month = tod
   if (!S) S = E.fresh(today);
 })();
 const waiting = () => S.created > today;
-const save = () => { if (S.quietNext && S.quietNext.day <= today) { S.quiet = S.quietNext.q; delete S.quietNext; } E.sync(S, today); const j = JSON.stringify(E.pack(S, today)); N ? N.save(j) : localStorage.setItem('roz', j); };
+const save = () => { if (S.quietNext && S.quietNext.day <= today) { S.quiet = S.quietNext.q; delete S.quietNext; } E.sync(S, today); const j = JSON.stringify(E.pack(S, today)); if (!N) localStorage.setItem('roz', j); else if (N.save(j) === false) window.rozReload(); };
 const task = id => S.tasks.find(t => t.id === id);
 const buzz = ms => N && N.buzz(ms);
 let tt;
@@ -269,7 +269,7 @@ function noteSheet() {
 }
 function settings() {
   const r = (k, l) => `<div class="row"><span>${l}</span><input class="in" style="width:124px;min-height:44px;padding:8px 12px;font-size:15px" type="time" data-time="${k}" value="${esc(S.settings[k].time)}" aria-label="${l} time"><button class="sw" role="switch" aria-checked="${S.settings[k].on}" aria-label="${l}" data-a="rem" data-k="${k}"></button></div>`;
-  sheet(`<h2>Settings</h2>${r('morning', 'Morning reminder')}${r('evening', 'Evening reminder')}${waiting() || !E.stats(S, today).total ? row('startDate', 'caret-right', 'Start date') : ''}${row('quiet', 'lock-simple', 'Quiet times')}${N ? row('widget', 'plus', 'Add home screen widget') : ''}${row('backup', 'download-simple', 'Save a backup')}${row('restore', 'upload-simple', 'Restore a backup')}<p class="dim sm" style="margin-top:8px">A new list starts at 4 AM. You can fix yesterday for one day, then it locks.</p>`, 'settings');
+  sheet(`<h2>Settings</h2>${r('morning', 'Morning reminder')}${r('evening', 'Evening reminder')}${waiting() || !E.stats(S, today).total ? row('startDate', 'caret-right', 'Start date') : ''}${row('quiet', 'lock-simple', 'Quiet times')}${N ? row('widget', 'plus', 'Add home screen widgets') : ''}${row('backup', 'download-simple', 'Save a backup')}${row('restore', 'upload-simple', 'Restore a backup')}<p class="dim sm" style="margin-top:8px">A new list starts at 4 AM. You can fix yesterday for one day, then it locks.</p>`, 'settings');
 }
 const quiet = () => (S.quietNext && S.quietNext.q) || S.quiet || [{ on: false, from: '06:30', to: '09:00' }, { on: false, from: '23:00', to: '04:00' }];
 function quietSheet() {
@@ -292,6 +292,20 @@ function comeback() {
 const greet = () => { if (E.needsComeback(S, today) && !S.focus) { page = null; tab = 'today'; render(); comeback(); } };
 
 let incoming = null;
+// A widget or a finished timer changed the saved state while these screens were in the background.
+window.rozReload = () => {
+  let s = null; try { s = E.load(JSON.parse(N.load())); } catch (e) { /* keep what is here */ }
+  if (!s) return;
+  S = s; today = E.dayKey(); if (!E.editable(viewKey, today)) viewKey = today;
+  if (page && page.t === 'go') page = null;
+  N.awake(!!S.focus && S.focus.paused == null); render();
+};
+// A widget asked to open one place.
+window.rozOpen = () => {
+  const at = N ? N.openAt() : ''; if (!at) return;
+  if (!$('#sheet').hidden) close();
+  if (at === '#timer') A.tab({ t: 'focus' }); else if (at === '#apps') { A.tab({ t: 'focus' }); if (blocking()) permSheet(); else appSheet(); } else if (task(at)) { page = null; tab = 'today'; viewKey = today; A.open({ id: at }); }
+};
 window.rozImport = text => {
   try { incoming = E.load(JSON.parse(text)); } catch (e) { incoming = null; }
   if (!incoming) return toast('That file is not a Roz backup. Nothing changed.');
@@ -323,7 +337,7 @@ const A = {
     if (t.id) Object.assign(task(t.id), o); else { o.id = E.uid(); o.start = waiting() ? S.created : today; S.tasks.push(o); if (S.days[today].pick) S.days[today].pick.push(o.id); }
     save(); close(); render();
   },
-  more: e => { const x = `data-id="${esc(e.id)}"`, d = S.days[viewKey], r = d && E.rec(d, e.id); const it = d && d.items.find(i => i.id === e.id); sheet(`<h2>${esc(task(e.id).name)}</h2>${it && E.editable(viewKey, today) && E.rec(d, e.id).n < E.target(it) ? row('complete', 'check', 'Mark as completed', x) : ''}${r && (r.n || r.tiny) && E.editable(viewKey, today) ? row('clear', 'arrow-counter-clockwise', 'Mark as not done', x) : ''}${waiting() ? '' : E.core(S, S.days[today].items).includes(e.id) ? row('extra', 'minus', 'Remove from main three', x + ' data-n="1"') : row('extra', 'h:target', 'Make it one of the main three', x)}${row('askDel', 'trash', 'Remove task', x)}`); },
+  more: e => { const x = `data-id="${esc(e.id)}"`, d = S.days[viewKey], r = d && E.rec(d, e.id); const it = d && d.items.find(i => i.id === e.id); sheet(`<h2>${esc(task(e.id).name)}</h2>${it && E.editable(viewKey, today) && E.rec(d, e.id).n < E.target(it) ? row('complete', 'check', 'Mark as completed', x) : ''}${r && (r.n || r.tiny) && E.editable(viewKey, today) ? row('clear', 'arrow-counter-clockwise', 'Mark as not done', x) : ''}${waiting() ? '' : E.core(S, S.days[today].items).includes(e.id) ? row('extra', 'minus', 'Remove from main three', x + ' data-n="1"') : row('extra', 'h:target', 'Make it one of the main three', x)}${N ? row('pin', 'plus', 'Add to home screen', x) : ''}${row('askDel', 'trash', 'Remove task', x)}`); },
   extra: e => { const t = task(e.id); if (e.n) t.extra = true; else { t.extra = false; const items = S.days[today].items, big = E.core(S, items); items.filter(i => !big.includes(i.id) || (big[2] === i.id && i.id !== e.id && !big.includes(e.id))).forEach(i => { if (i.id !== e.id) task(i.id).extra = true; }); } save(); close(); render(); toast(e.n ? 'Removed from main three' : 'Now one of the main three'); },
   tiny: e => { setN(e.id, E.rec(S.days[viewKey], e.id).n, true); buzz(20); render(); }, less: e => { const r = E.rec(S.days[viewKey], e.id); setN(e.id, r.n - 1, r.tiny); render(); }, complete: e => { const d = S.days[viewKey], it = d && d.items.find(i => i.id === e.id); close(); if (!it) return; setN(e.id, Math.max(E.target(it), E.rec(d, e.id).n)); buzz(20); render(); toast('Completed'); }, clear: e => { close(); setN(e.id, 0); render(); },
   askDel: e => ask('Remove this task?', 'It leaves your list from today. Earlier days keep their record.', 'del', 'Remove', `data-id="${esc(e.id)}"`), del: e => { task(e.id).end = today; page = null; if (fTask === e.id) fTask = null; save(); close(); render(); },
@@ -350,7 +364,8 @@ const A = {
   noteTask: e => { const n = notes().find(x => x.id === e.id); A.add(); Object.assign(draft, { name: n.text.slice(0, 60), once: true, note: n.id }); form(); },
   well: () => write('What went well?', 'One small thing is enough.', S.days[viewKey].well, 'wellSave', 'I opened the DSA sheet'), wellSave: () => { const v = wrote(), d = S.days[viewKey]; if (E.editable(viewKey, today)) { if (v) d.well = v; else delete d.well; } save(); close(); render(); },
   next: e => write('Where will you start next time?', '', task(e.id).next, 'nextSave', 'Problem 3, try two pointers', 'Cancel', `data-id="${esc(e.id)}"`), nextSave: e => { const t = task(e.id); if (t) t.next = wrote(); save(); close(); render(); },
-  widget: () => { close(); N.pinWidget(); },
+  widget: () => sheet(`<h2>Add a widget</h2><p class="dim">Tap a widget to tick a task or start its timer. Roz stays closed.</p>${S.tasks.filter(t => !t.end).map(t => `<button class="row" data-a="pin" data-id="${esc(t.id)}" style="min-height:64px">${tile(t)}<span>${esc(t.name)}</span>${ic('plus')}</button>`).join('')}<button class="row" data-a="pin" data-id="#hard" style="min-height:64px"><span class="tile" style="--c:${COL[3]}">${ic('h:heart')}</span><span>Hard moment<br><small class="dim sm">Closes your blocked apps for 15 minutes</small></span>${ic('plus')}</button><button class="row" data-a="pin" data-id="" style="min-height:64px"><span class="tile" style="--c:${COL[1]}">${ic('f:check-circle')}</span><span>Today's list</span>${ic('plus')}</button><button class="btn" data-a="close">Done</button>`, 'widget'),
+  pin: e => N.pinWidget(e.id),
   backup: () => { const j = JSON.stringify(E.pack(S, today)), n = `roz-backup-${today}.json`; if (N) N.exportFile(n, j); else { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([j], { type: 'application/json' })); a.download = n; a.click(); } },
   restore: () => { if (N) N.importFile(); else { const i = document.createElement('input'); i.type = 'file'; i.onchange = async () => window.rozImport(await i.files[0].text()); i.click(); } },
   doRestore: () => { if (!incoming) return; S = incoming; S.focus = null; incoming = null; viewKey = today; page = null; save(); guard(); if (N) N.reschedule(); close(); render(); toast('Backup restored'); greet(); }
@@ -440,5 +455,5 @@ window.rozBlocked = name => {
   page = null; tab = 'focus'; if (!$('#sheet').hidden) close(); render(); toast(`${name} is blocked. If you need it, note it for later.`); };
 setInterval(rollover, 20000); setInterval(tick, 500);
 save(); if (S.focus) { tab = 'focus'; if (fLeft() > 0) guard(); }
-render(); if (S.focus) tick(); greet();
+render(); if (S.focus) tick(); greet(); window.rozOpen();
 })();

@@ -41,6 +41,42 @@ object Store {
             f.finishWrite(out) } catch (e: Exception) { f.failWrite(out); throw e }
     }
 
+    /** True after a widget or timer changed the saved state, until the open screens have read it again. */
+    @Volatile private var changed = false
+
+    /** What the screens start from, and reload after a change they didn't make. */
+    @Synchronized fun load(c: Context): String { changed = false; return read(c) }
+
+    /** Saves from the screens. Refused when they are out of date, so they can't undo a tap on a widget. */
+    @Synchronized fun save(c: Context, json: String): Boolean {
+        if (changed) return false
+        write(c, json)
+        return true
+    }
+
+    /**
+     * Brings the saved state up to now: saves a finished timer, starts today's list, then applies [change].
+     * Returns the state, or null when Roz has never been opened or the file can't be read.
+     */
+    @Synchronized fun settle(c: Context, change: (JSONObject, String) -> Unit = { _, _ -> }): JSONObject? {
+        val state: JSONObject
+        try {
+            state = JSONObject(read(c))
+            val before = state.toString()
+            val today = today().toString()
+            // While Roz is on screen it ends its own timer, and offers to keep going.
+            if (!MainActivity.visible) Rules.finish(state, today, System.currentTimeMillis())
+            Rules.sync(state, today)
+            change(state, today)
+            val after = state.toString()
+            if (after == before) return state
+            write(c, after)
+        } catch (e: Exception) { return null }
+        changed = true
+        MainActivity.reload()
+        return state
+    }
+
     @Synchronized fun keepBad(c: Context) {
         if (file(c).exists()) file(c).copyTo(File(c.filesDir, "state-unreadable-${System.currentTimeMillis()}.json"), true)
     }
@@ -48,19 +84,11 @@ object Store {
     /** The day runs from 4 AM, matching engine.js. */
     fun today(): LocalDate = LocalDateTime.now().minusHours(4).toLocalDate()
 
-    private fun done(day: JSONObject, item: JSONObject): Boolean {
-        val r = day.optJSONObject("done")?.optJSONObject(item.getString("id")) ?: return false
-        val target = if (item.optString("type") == "check") 1.0 else item.optDouble("target", 1.0)
-        return r.optBoolean("tiny") || r.optDouble("n", 0.0) >= target
-    }
-
-    private fun items(day: JSONObject) = day.optJSONArray("items").let { a -> (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) } }
-
     /** Names still to do today; null when today's list hasn't been opened yet. */
     fun left(state: JSONObject): List<String>? {
         val day = state.optJSONObject("days")?.optJSONObject(today().toString()) ?: return null
         val pick = (day.optJSONArray("pick") ?: state.optJSONArray("big")?.takeIf { it.length() > 0 })?.let { p -> (0 until p.length()).map { p.getString(it) } }
-        return items(day).filter { (pick == null || it.getString("id") in pick) && !done(day, it) }.map { it.getString("name") }
+        return Rules.objects(day.optJSONArray("items")).filter { (pick == null || it.getString("id") in pick) && !Rules.done(day, it) }.map { it.getString("name") }
     }
 
     /** Roz can be set to begin on a later day; until then nothing is counted, reminded or blocked. */
@@ -69,8 +97,8 @@ object Store {
     /** True when this task is finished today, or isn't on today's list at all. */
     fun unlocked(state: JSONObject, id: String): Boolean {
         val day = state.optJSONObject("days")?.optJSONObject(today().toString()) ?: return false
-        val item = items(day).find { it.getString("id") == id } ?: return true
-        return done(day, item)
+        val item = Rules.item(state, today().toString(), id) ?: return true
+        return Rules.done(day, item)
     }
 
     /** Days since something was last done, or null if nothing ever was. */
@@ -87,8 +115,9 @@ object Reminders {
     fun channel(c: Context) = c.getSystemService(NotificationManager::class.java)
         .createNotificationChannel(NotificationChannel(CHANNEL, "Reminders", NotificationManager.IMPORTANCE_DEFAULT))
 
-    fun open(c: Context): PendingIntent = PendingIntent.getActivity(
-        c, 0, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
+    /** Opens Roz, at a task or one of the places in MainActivity when [at] is given. */
+    fun open(c: Context, at: String = ""): PendingIntent = PendingIntent.getActivity(
+        c, 0, Intent(c, MainActivity::class.java).setAction(at.ifEmpty { null }).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
 
     fun alarm(c: Context, kind: String, name: String = "") = PendingIntent.getBroadcast(
         c, kind.hashCode(), Intent(c, AlarmReceiver::class.java).setAction(kind).putExtra("name", name),
@@ -102,8 +131,13 @@ object Reminders {
 
     fun scheduleAll(c: Context) {
         Quiet.schedule(c)
-        val settings = try { JSONObject(Store.read(c)).getJSONObject("settings") } catch (e: Exception) { return }
         val manager = c.getSystemService(AlarmManager::class.java)
+        // A new day starts at 4 AM: widgets go back to undone.
+        manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, Store.today().plusDays(1).atTime(4, 0, 5).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), alarm(c, "newday"))
+        try { // alarms are lost in a restart
+            Rules.focus(JSONObject(Store.read(c)))?.let { if (it.isNull("paused") && it.getLong("end") > System.currentTimeMillis()) focus(c, it.getLong("end"), it.getString("name")) }
+        } catch (e: Exception) { /* nothing saved yet */ }
+        val settings = try { JSONObject(Store.read(c)).getJSONObject("settings") } catch (e: Exception) { return }
         try {
             val state = JSONObject(Store.read(c))
             val at = LocalDate.parse(state.getString("created")).atTime(LocalTime.parse(settings.getJSONObject("morning").getString("time")))
@@ -192,11 +226,11 @@ class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
         val kind = intent.action
         try {
-            val state = JSONObject(Store.read(c))
+            val state = Store.settle(c) ?: JSONObject(Store.read(c))
             if (kind == "start") {
                 Reminders.show(c, kind, "Today is day one", "Open Roz and begin with one small task.")
             } else if (kind == "focus") {
-                Reminders.show(c, kind, "Timer finished", "${intent.getStringExtra("name")} is done. Open Roz to save it.")
+                Reminders.show(c, kind, "Timer finished", "${intent.getStringExtra("name")} is done. Your minutes are saved.")
             } else if (!Store.waiting(state) && (kind == "morning" || kind == "evening")) {
                 val quiet = Store.quietDays(state)
                 val left = Store.left(state)
@@ -211,19 +245,19 @@ class AlarmReceiver : BroadcastReceiver() {
             // Nothing saved yet, so there is nothing to remind about.
         }
         Reminders.scheduleAll(c)
-        RozWidget.refresh(c)
+        Widgets.refresh(c)
     }
 }
 
 class RozWidget : AppWidgetProvider() {
-    override fun onUpdate(c: Context, m: AppWidgetManager, ids: IntArray) = refresh(c)
+    override fun onUpdate(c: Context, m: AppWidgetManager, ids: IntArray) { refresh(c, Store.settle(c)) }
 
     companion object {
-        fun refresh(c: Context) {
+        fun refresh(c: Context, state: JSONObject?) {
             val manager = AppWidgetManager.getInstance(c) ?: return
             val name = ComponentName(c, RozWidget::class.java)
             if (manager.getAppWidgetIds(name).isEmpty()) return
-            val left = try { Store.left(JSONObject(Store.read(c))) } catch (e: Exception) { null }
+            val left = try { state?.let { Store.left(it) } } catch (e: Exception) { null }
             val (title, text) = when {
                 left == null -> "New day" to "Tap to open today's list"
                 left.isEmpty() -> "All done" to "See you tomorrow"

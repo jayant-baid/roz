@@ -9,8 +9,8 @@ android {
         applicationId = "com.jayantbaid.roz"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "2.11"
+        versionCode = 16
+        versionName = "2.12"
     }
     buildTypes {
         release {
@@ -20,4 +20,9 @@ android {
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
+    testOptions { unitTests { isIncludeAndroidResources = true } }
+}
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }

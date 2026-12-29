@@ -50,12 +50,28 @@ class MainActivity : Activity() {
         }
         if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
         setContentView(frame)
+        live = java.lang.ref.WeakReference(this)
+        if (state == null) place(intent)
         web.loadUrl("file:///android_asset/index.html")
         Reminders.scheduleAll(this)
     }
 
+    private fun place(i: Intent) {
+        if (i.action != Intent.ACTION_MAIN && i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) openAt = i.action
+    }
+
+    override fun onNewIntent(i: Intent) {
+        super.onNewIntent(i)
+        place(i)
+    }
+
+    override fun onStart() { super.onStart(); visible = true }
+
+    override fun onStop() { visible = false; super.onStop() }
+
     override fun onResume() {
         super.onResume()
+        web.evaluateJavascript("window.rozOpen && rozOpen()", null)
         FocusGuard.blockedName?.let { name ->
             FocusGuard.blockedName = null
             web.evaluateJavascript("window.rozBlocked && rozBlocked(${JSONObject.quote(name)})", null)
@@ -115,17 +131,22 @@ class MainActivity : Activity() {
     }
 
     inner class Bridge {
-        @JavascriptInterface fun load(): String = Store.read(this@MainActivity)
+        @JavascriptInterface fun load(): String = Store.load(this@MainActivity)
 
-        @JavascriptInterface fun save(json: String) {
+        /** False when a widget changed something first; the screens then load again. */
+        @JavascriptInterface fun save(json: String): Boolean {
             try {
-                Store.write(this@MainActivity, json)
-                RozWidget.refresh(this@MainActivity)
+                if (!Store.save(this@MainActivity, json)) return false
+                Widgets.refresh(this@MainActivity)
                 if (json.contains("\"unlock\":")) Quiet.apply(this@MainActivity) // ticking that task opens the apps
             } catch (e: Exception) {
                 runOnUiThread { js("rozToast", "Could not save. Check that the phone has free storage.") }
             }
+            return true
         }
+
+        /** Where a widget asked to open, once. */
+        @JavascriptInterface fun openAt(): String = openAt.orEmpty().also { openAt = null }
 
         @JavascriptInterface fun keepBad() = Store.keepBad(this@MainActivity)
 
@@ -182,18 +203,29 @@ class MainActivity : Activity() {
         @JavascriptInterface fun exportFile(name: String, json: String) =
             pick(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json").putExtra(Intent.EXTRA_TITLE, name), EXPORT)
 
-        @JavascriptInterface fun pinWidget() = runOnUiThread {
-            val m = android.appwidget.AppWidgetManager.getInstance(this@MainActivity)
-            val ok = m.isRequestPinAppWidgetSupported && m.requestPinAppWidget(android.content.ComponentName(this@MainActivity, RozWidget::class.java), null, null)
-            if (!ok) js("rozToast", "Long-press your home screen and choose Widgets.")
+        /** Adds the widget for one task, or the list of today's tasks when [task] is empty. */
+        @JavascriptInterface fun pinWidget(task: String) = runOnUiThread {
+            if (!Widgets.pin(this@MainActivity, task)) js("rozToast", "Long-press your home screen and choose Widgets.")
         }
 
         @JavascriptInterface fun importFile() = pick(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), IMPORT)
     }
 
-    private companion object {
-        const val EXPORT = 10
-        const val IMPORT = 11
-        const val MAX_IMPORT = 10_000_000
+    companion object {
+        private const val EXPORT = 10
+        private const val IMPORT = 11
+        private const val MAX_IMPORT = 10_000_000
+
+        /** Places a widget can open, besides a task's own page. */
+        const val TIMER = "#timer"
+        const val APPS = "#apps"
+
+        @Volatile var visible = false
+            private set
+        @Volatile private var openAt: String? = null
+        private var live = java.lang.ref.WeakReference<MainActivity>(null)
+
+        /** Tells screens that are still open in the background to read the saved state again. */
+        fun reload() { live.get()?.let { a -> a.runOnUiThread { if (!a.isDestroyed) a.web.evaluateJavascript("window.rozReload && rozReload()", null) } } }
     }
 }

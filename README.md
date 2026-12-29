@@ -6,7 +6,8 @@ A personal daily task and focus app for Android. It works offline, has no intern
 - **Focus timer:** a 5-4-3-2-1 start, with chosen apps blocked until the timer ends.
 - **Quiet times:** chosen apps stay closed each morning and night. The morning can open early when a task is done.
 - **Hard moment:** closes the chosen apps for 15 minutes.
-- **Affirmations, notes for later, progress, reminders and a home screen widget.**
+- **Widgets:** one for each task. A tap ticks it, adds one or starts its timer with your apps blocked, and Roz stays closed. There is also one for Hard moment and one for today's list.
+- **Affirmations, notes for later, progress and reminders.**
 
 ## Install
 
@@ -17,7 +18,7 @@ Download `Roz.apk` from the latest release and open it on an Android 8 or newer 
 Needs JDK 17 and the Android SDK.
 
 ```
-./gradlew assembleRelease
+./gradlew assembleRelease testDebugUnitTest
 node --test test/*.cjs
 ```
 

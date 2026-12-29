@@ -1,0 +1,195 @@
+package com.jayantbaid.roz
+
+import android.app.AlarmManager
+import android.app.AppOpsManager
+import android.app.Application
+import android.appwidget.AppWidgetManager
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import android.os.Process
+import android.util.AtomicFile
+import android.view.View
+import android.view.View.MeasureSpec
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadows.ShadowSettings
+import java.io.File
+import java.io.FileOutputStream
+
+/** Windows can't rename a file over another, which is how Android finishes a save. Only the tests run there. */
+@Implements(AtomicFile::class)
+class WindowsAtomicFile {
+    @RealObject private lateinit var real: AtomicFile
+    @Implementation fun finishWrite(out: FileOutputStream) {
+        out.close()
+        val new = File(real.baseFile.path + ".new")
+        new.copyTo(real.baseFile, true)
+        new.delete()
+    }
+}
+
+/** Taps the real widgets with Roz closed. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], shadows = [WindowsAtomicFile::class])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class WidgetTest {
+    private lateinit var app: Application
+    private val widgets get() = shadowOf(AppWidgetManager.getInstance(app))
+    private val today = Store.today().toString()
+
+    private fun task(id: String, type: String, target: Int, color: Int, icon: String) = JSONObject().put("id", id).put("name", id).put("type", type)
+        .put("target", target).put("color", color).put("icon", icon).put("start", "2026-01-01").put("tiny", "").put("unit", if (type == "count") "glasses" else "")
+
+    /** Last opened four days ago: today's list doesn't exist yet. */
+    @Before fun setUp() {
+        app = RuntimeEnvironment.getApplication()
+        save(JSONObject().put("v", 1).put("created", "2026-01-01").put("days", JSONObject().put(Store.today().minusDays(4).toString(), JSONObject().put("items", JSONArray()).put("done", JSONObject())))
+            .put("tasks", JSONArray(listOf(task("Gym", "check", 1, 0, "barbell"), task("Water", "count", 3, 1, "drop"), task("DSA", "time", 30, 2, "code"), task("YouTube", "time", 60, 3, "youtube-logo").put("aim", 120))))
+            .put("affirmations", JSONArray()).put("focus", JSONObject.NULL).put("block", JSONObject.NULL)
+            .put("settings", JSONObject("""{"morning":{"on":false,"time":"07:30"},"evening":{"on":false,"time":"20:30"}}""")))
+    }
+
+    private fun save(s: JSONObject) = Store.write(app, s.toString())
+    private fun state() = JSONObject(Store.read(app))
+    private fun n(id: String) = Rules.count(Rules.day(state(), today)!!, Rules.item(state(), today, id)!!)
+    private fun add(id: String): Int = widgets.createWidget(TaskWidget::class.java, R.layout.task_small).also { Widgets.assign(app, it, id); Widgets.refresh(app, Store.settle(app)) }
+    private fun shown(w: Int, id: Int) = widgets.getViewFor(w).findViewById<TextView>(id)
+    private fun tap(w: Int) { widgets.getViewFor(w).findViewById<View>(R.id.root).performClick(); shadowOf(Looper.getMainLooper()).idle() }
+
+    @Test fun `a tap ticks a task on a day Roz was not opened, and a second undoes it`() {
+        val w = add("Gym")
+        assertEquals("Tap when done", shown(w, R.id.text).text)
+        tap(w)
+        assertEquals(1, n("Gym")); assertEquals("Done", shown(w, R.id.text).text); assertEquals(today, state().getString("last"))
+        tap(w)
+        assertEquals(0, n("Gym")); assertEquals("", state().getString("last"))
+        assertNull("Roz must stay closed", shadowOf(app).nextStartedActivity)
+    }
+
+    @Test fun `a counter adds one and stops at its goal`() {
+        val w = add("Water")
+        repeat(3) { tap(w) }
+        assertEquals("3 of 3", shown(w, R.id.text).text)
+        tap(w)
+        assertEquals(3, n("Water")); assertEquals("Water", shadowOf(app).nextStartedActivity.action)
+    }
+
+    @Test fun `a timer starts from the widget and its minutes are saved without opening Roz`() {
+        val dsa = add("DSA"); val yt = add("YouTube")
+        tap(dsa)
+        val f = Rules.focus(state())!!
+        assertEquals(30, f.getInt("min")); assertEquals(View.VISIBLE, shown(dsa, R.id.clock).visibility)
+        assertNull(shadowOf(app).nextStartedActivity)
+        assertTrue(shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms.any { it.triggerAtMs == f.getLong("end") })
+        tap(yt) // one timer at a time: this shows the one that runs
+        assertEquals(MainActivity.TIMER, shadowOf(app).nextStartedActivity.action); assertEquals("DSA", Rules.focus(state())!!.getString("id"))
+        save(state().also { Rules.focus(it)!!.put("end", System.currentTimeMillis() - 5) })
+        repeat(2) { AlarmReceiver().onReceive(app, Intent("focus").putExtra("name", "DSA")) }
+        assertNull(Rules.focus(state())); assertEquals(30, n("DSA")); assertEquals("Done", shown(dsa, R.id.text).text)
+        tap(yt)
+        assertEquals("YouTube", Rules.focus(state())!!.getString("id"))
+    }
+
+    @Test fun `a timer and a hard moment close the chosen apps`() {
+        val hard = add(Widgets.HARD); val dsa = add("DSA")
+        assertEquals("Choose apps first", shown(hard, R.id.text).text)
+        shadowOf(app.getSystemService(AppOpsManager::class.java)).setMode(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.packageName, AppOpsManager.MODE_ALLOWED)
+        ShadowSettings.setCanDrawOverlays(true)
+        save(state().put("block", JSONArray(listOf("com.instagram.android")))); Widgets.refresh(app)
+        tap(dsa)
+        assertTrue(FocusGuard.timerRunning(app)); assertEquals(FocusGuard::class.java.name, shadowOf(app).nextStartedService.component!!.className)
+        assertEquals(setOf("com.instagram.android"), app.getSharedPreferences("guard", 0).getStringSet("pkgs", null))
+        save(state().put("focus", JSONObject.NULL)); FocusGuard.halt(app)
+        tap(hard)
+        assertTrue(FocusGuard.quietRunning(app)); assertEquals(View.VISIBLE, shown(hard, R.id.clock).visibility); assertNull(shadowOf(app).nextStartedActivity)
+        app.getSharedPreferences("limits", 0).edit().putLong("hard", 1).commit(); FocusGuard.halt(app)
+        AlarmReceiver().onReceive(app, Intent("hardend"))
+        assertEquals("Close my apps", shown(hard, R.id.text).text)
+    }
+
+    @Test fun `out of date screens cannot undo a tap`() {
+        val w = add("Gym")
+        val old = Store.load(app)
+        tap(w)
+        assertFalse(Store.save(app, old)); assertEquals(1, n("Gym"))
+        assertTrue(Store.save(app, Store.load(app)))
+    }
+
+    @Test fun `looking changes nothing, and nothing is made up before Roz is opened`() {
+        Store.settle(app); Store.load(app)
+        val before = Store.read(app)
+        Store.settle(app); Widgets.refresh(app)
+        assertEquals(before, Store.read(app)); assertTrue(Store.save(app, before))
+        File(app.filesDir, "state.json").delete()
+        val w = add("Gym")
+        assertEquals("Tap to open", shown(w, R.id.text).text); assertEquals("", Store.read(app))
+    }
+
+    @Test fun `removed, resting and unset tasks say so`() {
+        save(state().also { s -> Rules.task(s, "Gym")!!.put("end", today); Rules.task(s, "DSA")!!.put("days", JSONArray(listOf((Store.today().dayOfWeek.value + 1) % 7))) })
+        assertEquals("Task removed", shown(add("Gym"), R.id.title).text); assertEquals("Not today", shown(add("DSA"), R.id.text).text)
+        val w = widgets.createWidget(TaskWidget::class.java, R.layout.task_small); Widgets.refresh(app)
+        assertEquals("Choose a task", shown(w, R.id.title).text)
+        tap(w)
+        assertEquals(WidgetSetup::class.java.name, shadowOf(app).nextStartedActivity.component!!.className)
+    }
+
+    @Test fun `pinning from Roz sets the task, only for a Roz widget`() {
+        val w = widgets.createWidget(TaskWidget::class.java, R.layout.task_small)
+        for (id in listOf(w, 999)) TaskWidget().onReceive(app, Intent(TaskWidget.PINNED).putExtra("task", "Water").putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id))
+        assertEquals("Water", shown(w, R.id.title).text); assertFalse(app.getSharedPreferences("widgets", 0).contains("999"))
+    }
+
+    @Test fun `the picker sets the chosen task`() {
+        val w = widgets.createWidget(TaskWidget::class.java, R.layout.task_small)
+        val a = Robolectric.buildActivity(WidgetSetup::class.java, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, w)).setup().get()
+        val list = (a.findViewById<FrameLayout>(android.R.id.content).getChildAt(0) as ScrollView).getChildAt(0) as LinearLayout
+        assertEquals(6, list.childCount) // title, four tasks, hard moment
+        picture(a.window.decorView, "picker", 1080, 1800)
+        list.getChildAt(3).performClick()
+        assertTrue(a.isFinishing); assertEquals("DSA", shown(w, R.id.title).text)
+        assertTrue(Robolectric.buildActivity(WidgetSetup::class.java, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 999)).create().get().isFinishing)
+    }
+
+    private fun picture(v: View, name: String, w: Int, h: Int) {
+        v.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY)); v.layout(0, 0, w, h)
+        val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); v.draw(Canvas(b))
+        File("build/pictures").apply { mkdirs() }.resolve("$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** Leaves pictures in app/build/pictures to look at. */
+    private fun sheet(name: String) {
+        val s = Store.settle(app)!!; val d = app.resources.displayMetrics.density
+        Rules.tap(s, today, "Gym"); Rules.tap(s, today, "Water")
+        val ids = listOf("Gym", "Water", "DSA", "YouTube", Widgets.HARD).map { add(it) }
+        fun draw(step: String) {
+            val root = LinearLayout(app).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF4A6070.toInt()) }
+            for (wide in listOf(false, true)) for (part in if (wide) ids.chunked(2) else listOf(ids)) root.addView(LinearLayout(app).apply {
+                part.forEach { id -> addView(Widgets.views(app, s, id, wide).apply(app, this), LinearLayout.LayoutParams(((if (wide) 200 else 84) * d).toInt(), ((if (wide) 72 else 100) * d).toInt()).apply { setMargins(12, 12, 12, 12) }) }
+            })
+            picture(root, "$name-$step", (440 * d).toInt(), (400 * d).toInt())
+        }
+        draw("day"); Rules.start(s, today, "DSA", System.currentTimeMillis()); draw("timer")
+    }
+    @Test @Config(qualifiers = "xxhdpi") fun `pictures light`() = sheet("light")
+    @Test @Config(qualifiers = "night-xxhdpi") fun `pictures dark`() = sheet("dark")
+}
