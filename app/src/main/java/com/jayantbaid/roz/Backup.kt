@@ -30,6 +30,8 @@ object Backup {
     /** The name of the app that keeps the file, such as Drive. */
     private fun place(c: Context): String {
         val to = Uri.parse(prefs(c).getString("to", null) ?: return "")
+        if (to.authority?.startsWith("com.android.providers.downloads") == true) return "Downloads on this phone"
+        if (to.authority?.startsWith("com.android.externalstorage") == true) return "this phone's storage"
         return c.packageManager.resolveContentProvider(to.authority ?: return "", 0)?.loadLabel(c.packageManager)?.toString() ?: ""
     }
 

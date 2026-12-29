@@ -53,6 +53,7 @@ class MainActivity : Activity() {
         live = java.lang.ref.WeakReference(this)
         if (state == null) place(intent)
         web.loadUrl("file:///android_asset/index.html")
+        Reminders.afterRestart(this)
         Reminders.scheduleAll(this)
         if (Backup.due(this)) Thread { Backup.run(applicationContext) }.start()
     }
@@ -215,6 +216,13 @@ class MainActivity : Activity() {
         /** Adds the widget for one task, or the list of today's tasks when [task] is empty. */
         @JavascriptInterface fun pinWidget(task: String) = runOnUiThread {
             if (!Widgets.pin(this@MainActivity, task)) js("rozToast", "Long-press your home screen and choose Widgets.")
+        }
+
+        /** True when this phone didn't let Roz start by itself after its last restart. */
+        @JavascriptInterface fun missedRestart(): Boolean = Reminders.missedRestart(this@MainActivity)
+
+        @JavascriptInterface fun appSettings() = runOnUiThread {
+            startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         }
 
         @JavascriptInterface fun autoBackup(): String = Backup.status(this@MainActivity)

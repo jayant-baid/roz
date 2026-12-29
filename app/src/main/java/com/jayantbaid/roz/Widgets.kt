@@ -92,8 +92,10 @@ object Widgets {
     private class Look(val name: String, val text: String, val click: PendingIntent, val icon: String = "target", val color: Int = GREY,
                        val part: Float = 0f, val done: Boolean = false, val until: Long = 0, val tick: PendingIntent? = null, val short: String = text)
 
-    private fun look(c: Context, s: JSONObject?, widget: Int): Look {
-        val id = prefs(c).getString("$widget", null) ?: return Look("Choose a task", "Tap to set up", setup(c, widget))
+    private fun look(c: Context, s: JSONObject?, widget: Int): Look =
+        prefs(c).getString("$widget", null)?.let { look(c, s, it, widget) } ?: Look("Choose a task", "Tap to set up", setup(c, widget))
+
+    private fun look(c: Context, s: JSONObject?, id: String, widget: Int): Look {
         if (s == null) return Look("Roz", "Tap to open", Reminders.open(c))
         if (id == HARD) {
             val until = FocusGuard.hardUntil(c)
@@ -145,8 +147,18 @@ object Widgets {
 
     fun views(c: Context, state: JSONObject?, widget: Int, wide: Boolean): RemoteViews {
         val l = try { look(c, state, widget) } catch (e: Exception) { Look("Roz", "Tap to open", Reminders.open(c)) }
-        return RemoteViews(c.packageName, if (wide) R.layout.task_wide else R.layout.task_small).apply {
-            setImageViewBitmap(R.id.mark, mark(c, l))
+        return draw(c, l, if (wide) R.layout.task_wide else R.layout.task_small, wide)
+    }
+
+    /** One line of the list widget. */
+    fun row(c: Context, state: JSONObject?, task: String): RemoteViews {
+        val l = try { look(c, state, task, 0) } catch (e: Exception) { Look("Roz", "Tap to open", Reminders.open(c)) }
+        return draw(c, l, R.layout.list_row, false, 28)
+    }
+
+    private fun draw(c: Context, l: Look, layout: Int, wide: Boolean, dp: Int = 80): RemoteViews {
+        return RemoteViews(c.packageName, layout).apply {
+            setImageViewBitmap(R.id.mark, mark(c, l, dp))
             setTextViewText(R.id.title, l.name)
             setTextViewText(R.id.text, if (wide) l.text else l.short)
             setViewVisibility(R.id.text, if (l.until > 0) View.GONE else View.VISIBLE)
@@ -166,8 +178,8 @@ object Widgets {
         c.resources.getIdentifier("w_" + name.replace('-', '_'), "drawable", c.packageName).takeIf { it != 0 } ?: R.drawable.w_target
 
     /** A ring that fills up around the task's icon, and a solid circle with a tick when done. Reads on light and dark. */
-    private fun mark(c: Context, l: Look): Bitmap {
-        val size = (80 * c.resources.displayMetrics.density).toInt()
+    private fun mark(c: Context, l: Look, dp: Int): Bitmap {
+        val size = (dp * c.resources.displayMetrics.density).toInt()
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val w = size * .085f
@@ -206,7 +218,7 @@ class TaskWidget : AppWidgetProvider() {
         }
     }
 
-    override fun onUpdate(c: Context, m: AppWidgetManager, ids: IntArray) = Widgets.refresh(c, Store.settle(c))
+    override fun onUpdate(c: Context, m: AppWidgetManager, ids: IntArray) { Reminders.afterRestart(c); Widgets.refresh(c, Store.settle(c)) }
     override fun onAppWidgetOptionsChanged(c: Context, m: AppWidgetManager, id: Int, o: Bundle) = Widgets.refresh(c)
     override fun onDeleted(c: Context, ids: IntArray) = ids.forEach { Widgets.forget(c, it) }
 

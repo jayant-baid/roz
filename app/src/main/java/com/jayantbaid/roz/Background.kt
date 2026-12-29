@@ -85,11 +85,14 @@ object Store {
     /** The day runs from 4 AM, matching engine.js. */
     fun today(): LocalDate = LocalDateTime.now().minusHours(4).toLocalDate()
 
-    /** Names still to do today; null when today's list hasn't been opened yet. */
-    fun left(state: JSONObject): List<String>? {
+    /** Names still to do today; null when there is no list for today. */
+    fun left(state: JSONObject): List<String>? = open(state)?.map { it.getString("name") }
+
+    /** The tasks still to do today, main ones only unless a shorter list was picked. */
+    fun open(state: JSONObject): List<JSONObject>? {
         val day = state.optJSONObject("days")?.optJSONObject(today().toString()) ?: return null
         val pick = (day.optJSONArray("pick") ?: state.optJSONArray("big")?.takeIf { it.length() > 0 })?.let { p -> (0 until p.length()).map { p.getString(it) } }
-        return Rules.objects(day.optJSONArray("items")).filter { (pick == null || it.getString("id") in pick) && !Rules.done(day, it) }.map { it.getString("name") }
+        return Rules.objects(day.optJSONArray("items")).filter { (pick == null || it.getString("id") in pick) && !Rules.done(day, it) }
     }
 
     /** Roz can be set to begin on a later day; until then nothing is counted, reminded or blocked. */
@@ -133,11 +136,16 @@ object Reminders {
         try { // alarms are lost in a restart
             Rules.focus(JSONObject(Store.read(c)))?.let { if (it.isNull("paused") && it.getLong("end") > System.currentTimeMillis()) focus(c, it.getLong("end"), it.getString("name")) }
         } catch (e: Exception) { /* nothing saved yet */ }
+        prefs(c).edit().putInt("boot", boots(c)).commit()
         try {
-            for (t in Rules.objects(JSONObject(Store.read(c)).optJSONArray("tasks"))) {
+            val wanted = Rules.objects(JSONObject(Store.read(c)).optJSONArray("tasks")).filter { it.optString("at").isNotEmpty() && it.optString("end").isEmpty() }
+            val ids = wanted.map { it.getString("id") }.toSet()
+            // Remembered, because after a restored backup the old tasks are no longer in the list.
+            for (id in prefs(c).getStringSet("set", emptySet())!! - ids) manager.cancel(alarm(c, TASK + id))
+            prefs(c).edit().putStringSet("set", ids).commit()
+            for (t in wanted) {
                 val alarm = alarm(c, TASK + t.getString("id"))
-                val time = try { LocalTime.parse(t.optString("at")) } catch (e: Exception) { null }
-                if (time == null || t.optString("end").isNotEmpty()) { manager.cancel(alarm); continue }
+                val time = try { LocalTime.parse(t.getString("at")) } catch (e: Exception) { continue }
                 var at = LocalDate.now().atTime(time)
                 if (!at.isAfter(LocalDateTime.now().plusSeconds(5))) at = at.plusDays(1)
                 setOnTime(c, manager, at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), alarm)
@@ -159,6 +167,24 @@ object Reminders {
             setOnTime(c, manager, at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), alarm(c, kind))
         }
     }
+
+    private fun prefs(c: Context) = c.getSharedPreferences("alarms", Context.MODE_PRIVATE)
+    private fun boots(c: Context) = android.provider.Settings.Global.getInt(c.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 0)
+
+    /**
+     * A restart clears every alarm, and some phones, OnePlus among them, may not let an app start by itself to set
+     * them again. So whatever runs Roz first after a restart, such as a widget being redrawn, sets them.
+     */
+    fun afterRestart(c: Context) {
+        if (prefs(c).getInt("boot", -1) == boots(c)) return
+        val known = prefs(c).contains("boot")
+        scheduleAll(c)
+        if (known) prefs(c).edit().putBoolean("missed", true).commit()
+    }
+
+    /** Android did start Roz after this restart. */
+    fun started(c: Context) { prefs(c).edit().putBoolean("missed", false).commit() }
+    fun missedRestart(c: Context) = prefs(c).getBoolean("missed", false)
 
     fun focus(c: Context, at: Long, name: String) {
         val manager = c.getSystemService(AlarmManager::class.java)
@@ -182,7 +208,7 @@ object Reminders {
         manager.createNotificationChannel(NotificationChannel("tasks", "Task reminders", NotificationManager.IMPORTANCE_HIGH))
         val timed = it.optString("type") == "time" && !Rules.low(day, it)
         val min = Rules.minutesLeft(state, day, it)
-        val text = if (Rules.low(day, it)) it.getString("tiny") else if (timed && t.optString("next").isNotEmpty()) "Start from: ${t.getString("next")}" else t.optString("cue").ifEmpty { if (timed) "$min minutes, apps closed" else "It is time" }
+        val text = if (Rules.low(day, it)) it.getString("tiny") else listOf(t.optString("cue"), if (timed && t.optString("next").isNotEmpty()) "Start from: ${t.getString("next")}" else "").filter { it.isNotEmpty() }.joinToString(". ").ifEmpty { if (timed) "$min ${if (min == 1) "minute" else "minutes"}, apps closed" else "It is time" }
         val note = Notification.Builder(c, "tasks").setSmallIcon(R.drawable.ic_notify).setContentTitle(it.getString("name")).setContentText(text)
             .setContentIntent(open(c, id)).setAutoCancel(true)
             .setTimeoutAfter(today.plusDays(1).atTime(4, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() - System.currentTimeMillis())
@@ -270,6 +296,7 @@ object Quiet {
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
         val kind = intent.action
+        if (kind == Intent.ACTION_BOOT_COMPLETED) Reminders.started(c)
         try {
             val state = Store.settle(c) ?: JSONObject(Store.read(c))
             if (kind?.startsWith(Reminders.TASK) == true) {
@@ -300,25 +327,39 @@ class AlarmReceiver : BroadcastReceiver() {
     }
 }
 
+/** What is left today. A tap on a row ticks that task or starts its timer; the title opens Roz. */
 class RozWidget : AppWidgetProvider() {
-    override fun onUpdate(c: Context, m: AppWidgetManager, ids: IntArray) { refresh(c, Store.settle(c)) }
+    override fun onUpdate(c: Context, m: AppWidgetManager, ids: IntArray) { Reminders.afterRestart(c); refresh(c, Store.settle(c)) }
+    override fun onAppWidgetOptionsChanged(c: Context, m: AppWidgetManager, id: Int, o: android.os.Bundle) = Widgets.refresh(c)
 
     companion object {
         fun refresh(c: Context, state: JSONObject?) {
             val manager = AppWidgetManager.getInstance(c) ?: return
-            val name = ComponentName(c, RozWidget::class.java)
-            if (manager.getAppWidgetIds(name).isEmpty()) return
-            val left = try { state?.let { Store.left(it) } } catch (e: Exception) { null }
+            val ids = manager.getAppWidgetIds(ComponentName(c, RozWidget::class.java))
+            if (ids.isEmpty()) return
+            val left = try { state?.let { Store.open(it) } } catch (e: Exception) { null }
+            for (id in ids) manager.updateAppWidget(id, views(c, state, left, manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)))
+        }
+
+        fun views(c: Context, state: JSONObject?, left: List<JSONObject>?, height: Int): RemoteViews {
             val (title, text) = when {
-                left == null -> "New day" to "Tap to open today's list"
+                left == null -> "Roz" to "Tap to open"
+                state != null && Store.waiting(state) -> "Roz" to "Not started yet"
                 left.isEmpty() -> "All done" to "See you tomorrow"
-                else -> "${left.size} left today" to left.joinToString("\n")
+                else -> "${left.size} left today" to ""
             }
-            manager.updateAppWidget(name, RemoteViews(c.packageName, R.layout.widget).apply {
+            // Rows are 44dp and the title about 58dp. A home screen that doesn't say how tall it is gets four rows.
+            val fits = if (height <= 0) 4 else ((height - 58) / 44).coerceIn(1, 10)
+            val rows = left.orEmpty().let { if (it.size > fits) it.take(maxOf(1, fits - 1)) else it }
+            return RemoteViews(c.packageName, R.layout.widget).apply {
                 setTextViewText(R.id.title, title)
-                setTextViewText(R.id.text, text)
+                // Its own id: rows have a "text" too, and a redraw in place would find theirs first.
+                setTextViewText(R.id.more, if (rows.size < left.orEmpty().size) "and ${left!!.size - rows.size} more" else text)
+                setViewVisibility(R.id.more, if (text.isEmpty() && rows.size == left.orEmpty().size) android.view.View.GONE else android.view.View.VISIBLE)
+                removeAllViews(R.id.rows)
+                for (t in rows) addView(R.id.rows, Widgets.row(c, state, t.getString("id")))
                 setOnClickPendingIntent(R.id.root, Reminders.open(c))
-            })
+            }
         }
     }
 }

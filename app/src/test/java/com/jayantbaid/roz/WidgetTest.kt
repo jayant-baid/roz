@@ -11,6 +11,7 @@ import android.graphics.Canvas
 import android.net.Uri
 import android.os.Looper
 import android.os.Process
+import android.provider.Settings
 import android.util.AtomicFile
 import android.view.View
 import android.view.View.MeasureSpec
@@ -237,7 +238,7 @@ class WidgetTest {
 
     @Test fun `a task reminds at its time, and its button starts it`() {
         Store.settle(app)
-        save(state().also { Rules.task(it, "DSA")!!.put("at", "19:00").put("next", "Problem 3"); Rules.task(it, "Gym")!!.put("at", "07:00") })
+        save(state().also { Rules.task(it, "DSA")!!.put("at", "19:00").put("next", "Problem 3").put("cue", "After tea"); Rules.task(it, "Gym")!!.put("at", "07:00") })
         Reminders.scheduleAll(app)
         val alarms = shadowOf(app.getSystemService(AlarmManager::class.java))
         fun set(id: String) = alarms.scheduledAlarms.filter { shadowOf(it.operation).savedIntent.action == "task:$id" }
@@ -250,11 +251,46 @@ class WidgetTest {
         shown.getNotification("Gym", 0).actions[0].actionIntent.send(); shadowOf(Looper.getMainLooper()).idle()
         assertEquals(1, n("Gym")); assertNull(shown.getNotification("Gym", 0))
         fire("Gym"); assertNull("done already", shown.getNotification("Gym", 0))
-        fire("DSA"); assertEquals(listOf("DSA: Start from: Problem 3"), notes().filter { it.startsWith("DSA") })
+        fire("DSA"); assertEquals(listOf("DSA: After tea. Start from: Problem 3"), notes().filter { it.startsWith("DSA") })
         assertEquals("Start 30 min", shown.getNotification("DSA", 0).actions[0].title)
         shown.getNotification("DSA", 0).actions[0].actionIntent.send(); shadowOf(Looper.getMainLooper()).idle()
         assertTrue(Rules.running(state())); assertNull(shown.getNotification("DSA", 0))
         save(state().also { Rules.task(it, "DSA")!!.remove("at") }); Reminders.scheduleAll(app); assertEquals(0, set("DSA").size)
+    }
+
+    private fun alarmsFor(id: String) = shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms.count { shadowOf(it.operation).savedIntent.action == "task:$id" }
+
+    @Test fun `a restored backup leaves no alarm of a task it does not have`() {
+        Store.settle(app); val before = Store.read(app)
+        save(state().also { Rules.task(it, "Gym")!!.put("at", "07:00") }); Reminders.scheduleAll(app); assertEquals(1, alarmsFor("Gym"))
+        save(JSONObject(before).also { s -> s.put("tasks", JSONArray(Rules.objects(s.getJSONArray("tasks")).filter { it.getString("id") != "Gym" })) }); Reminders.scheduleAll(app)
+        assertEquals(0, alarmsFor("Gym"))
+    }
+
+    @Test fun `alarms come back after a restart even if the phone does not start Roz`() {
+        fun boot(n: Int) = Settings.Global.putInt(app.contentResolver, Settings.Global.BOOT_COUNT, n)
+        val alarms = app.getSystemService(AlarmManager::class.java)
+        boot(1); Store.settle(app); save(state().also { Rules.task(it, "Gym")!!.put("at", "07:00") }); Reminders.scheduleAll(app)
+        alarms.cancel(Reminders.alarm(app, "task:Gym")); Reminders.afterRestart(app); assertEquals("same start, nothing to do", 0, alarmsFor("Gym"))
+        boot(2); add("Gym"); TaskWidget().onUpdate(app, AppWidgetManager.getInstance(app), IntArray(0))
+        assertEquals(1, alarmsFor("Gym")); assertTrue(Reminders.missedRestart(app))
+        boot(3); AlarmReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED)); Reminders.afterRestart(app)
+        assertFalse(Reminders.missedRestart(app))
+    }
+
+    @Test fun `rows of the list widget tick and start tasks`() {
+        val w = widgets.createWidget(RozWidget::class.java, R.layout.widget); Widgets.refresh(app, Store.settle(app))
+        fun rows() = widgets.getViewFor(w).findViewById<LinearLayout>(R.id.rows).let { r -> (0 until r.childCount).map { r.getChildAt(it) } }
+        fun names() = rows().map { it.findViewById<TextView>(R.id.title).text.toString() }
+        assertEquals(listOf("Gym", "DSA", "YouTube"), names()); assertEquals("3 left today", shown(w, R.id.title).text)
+        rows()[0].performClick(); shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, n("Gym")); assertEquals(listOf("DSA", "YouTube"), names()); assertNull(shadowOf(app).nextStartedActivity)
+        rows()[0].performClick(); shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(Rules.running(state())); assertEquals(View.VISIBLE, rows()[0].findViewById<View>(R.id.clock).visibility)
+        val s = state(); val small = RozWidget.views(app, s, Store.open(s), 110).apply(app, FrameLayout(app))
+        assertEquals(1, small.findViewById<LinearLayout>(R.id.rows).childCount); assertEquals("and 1 more", small.findViewById<TextView>(R.id.more).text)
+        Rules.tap(s, today, "DSA", 1); Rules.tap(s, today, "YouTube", 1); RozWidget.views(app, s, Store.open(s), 110).reapply(app, small) // redrawn in place, as home screens do
+        assertEquals("All done", small.findViewById<TextView>(R.id.title).text); assertEquals("See you tomorrow", small.findViewById<TextView>(R.id.more).text)
     }
 
     @Test fun `a timer and a hard moment close the chosen apps`() {
@@ -334,6 +370,7 @@ class WidgetTest {
             })
             picture(root, "$name-$step", (440 * d).toInt(), (400 * d).toInt())
         }
+        val list = RozWidget.views(app, s, Store.open(s), 300).apply(app, FrameLayout(app)); picture(list, "$name-list", (180 * d).toInt(), (240 * d).toInt())
         draw("day"); Rules.start(s, today, "DSA", System.currentTimeMillis()); draw("timer")
     }
     @Test @Config(qualifiers = "xxhdpi") fun `pictures light`() = sheet("light")

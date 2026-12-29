@@ -58,6 +58,11 @@ t('a task done today survives being removed or moved to another day', () => {
     delete s.days['2026-12-01'].done[g.id]; E.sync(s, '2026-12-01'); a.equal(s.days['2026-12-01'].items.length, 4);
   }
 });
+t('a week of focus and what went well', () => {
+  const s = E.fresh('2026-12-01'); s.days = { '2026-12-07': { items: [], done: {}, focus: { a: 30 }, well: 'one' }, '2026-12-08': { items: [], done: {}, focus: { a: 10, b: 45 } }, '2026-12-14': { items: [], done: {}, focus: { b: 5 }, well: 'two' } };
+  a.deepEqual(E.week(s, '2026-12-14'), { by: { a: 10, b: 50 }, total: 60, best: '2026-12-08' }); a.deepEqual(E.week(s, '2026-12-07').total, 30); a.deepEqual(E.week(s, '2026-11-01'), { by: {}, total: 0, best: '' });
+  a.deepEqual(E.wells(s).map(x => x.text), ['two', 'one']);
+});
 t('editing topics stays on the same one', () => {
   const s = E.fresh('2026-12-01'), l = s.tasks[4]; let k = '2026-12-01';
   for (let i = 0; i < 4; i++, k = E.addDays(k, 1)) { E.sync(s, k); s.days[k].done[l.id] = { n: 30 }; }

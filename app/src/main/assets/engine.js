@@ -86,6 +86,18 @@
     const d = doneKeys(s, t.id);
     return { of, hit: d.filter(k => k >= from && k <= today).length, total: d.length };
   }
+  // Timer minutes in the seven days ending on day k, in all and for each task, and the day with the most.
+  function week(s, k) {
+    const by = {}; let total = 0, best = '', most = 0;
+    for (let i = 6; i >= 0; i--) {
+      const d = addDays(k, -i); let n = 0;
+      for (const [id, m] of Object.entries((s.days[d] && s.days[d].focus) || {})) { by[id] = (by[id] || 0) + m; n += m; }
+      total += n; if (n > most) { most = n; best = d; }
+    }
+    return { by, total, best };
+  }
+  // Everything written under "What went well", newest first.
+  const wells = s => Object.keys(s.days).filter(k => s.days[k].well).sort().reverse().map(k => ({ day: k, text: s.days[k].well }));
   // Strength, 0 to 100, like Loop: each day done lifts it, each miss lowers it a little. It never drops to zero at once.
   function score(s, t, today) {
     const hits = new Set(doneKeys(s, t.id)), keep = Math.pow(.5, 1 / 13); let v = 0;
@@ -157,6 +169,6 @@
     return s;
   }
   const load = o => { try { return valid(unpack(o)); } catch (e) { return null; } };
-  const api = { fmt, parse, addDays, diff, dayKey, editable, uid, target, rec, isDone, frac, showedUp, doneKeys, scheduled, topic, keepTopic, mark, sync, gap, needsComeback, stats, habit, score, fresh, valid, pack, unpack, load, core, missedYesterday, startOn };
+  const api = { fmt, parse, addDays, diff, dayKey, editable, uid, target, rec, isDone, frac, showedUp, doneKeys, scheduled, topic, keepTopic, mark, sync, gap, needsComeback, stats, habit, week, wells, score, fresh, valid, pack, unpack, load, core, missedYesterday, startOn };
   if (typeof module !== 'undefined') module.exports = api; else root.E = api;
 })(this);
