@@ -338,10 +338,10 @@ class RozWidget : AppWidgetProvider() {
             val ids = manager.getAppWidgetIds(ComponentName(c, RozWidget::class.java))
             if (ids.isEmpty()) return
             val left = try { state?.let { Store.open(it) } } catch (e: Exception) { null }
-            for (id in ids) manager.updateAppWidget(id, views(c, state, left, manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)))
+            for (id in ids) manager.getAppWidgetOptions(id).let { manager.updateAppWidget(id, views(c, state, left, it.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT), it.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH))) }
         }
 
-        fun views(c: Context, state: JSONObject?, left: List<JSONObject>?, height: Int): RemoteViews {
+        fun views(c: Context, state: JSONObject?, left: List<JSONObject>?, height: Int, width: Int = 0): RemoteViews {
             val (title, text) = when {
                 left == null -> "Roz" to "Tap to open"
                 state != null && Store.waiting(state) -> "Roz" to "Not started yet"
@@ -350,14 +350,19 @@ class RozWidget : AppWidgetProvider() {
             }
             // Rows are 44dp and the title about 58dp. A home screen that doesn't say how tall it is gets four rows.
             val fits = if (height <= 0) 4 else ((height - 58) / 44).coerceIn(1, 10)
-            val rows = left.orEmpty().let { if (it.size > fits) it.take(maxOf(1, fits - 1)) else it }
+            // The title says how many are left, so in a small widget another task is worth more than a line saying "and 2 more".
+            val first = left.orEmpty().let { if (it.size > fits) it.take(if (fits > 2) fits - 1 else fits) else it }
+            // The task whose timer is on always shows, in the last row if it would not fit.
+            val timer = state?.let { Rules.focus(it) }?.optString("id")?.let { id -> left.orEmpty().find { it.getString("id") == id } }
+            val rows = if (timer == null || timer in first) first else first.dropLast(1) + timer
+            val more = left.orEmpty().size - rows.size
             return RemoteViews(c.packageName, R.layout.widget).apply {
                 setTextViewText(R.id.title, title)
                 // Its own id: rows have a "text" too, and a redraw in place would find theirs first.
-                setTextViewText(R.id.more, if (rows.size < left.orEmpty().size) "and ${left!!.size - rows.size} more" else text)
-                setViewVisibility(R.id.more, if (text.isEmpty() && rows.size == left.orEmpty().size) android.view.View.GONE else android.view.View.VISIBLE)
+                setTextViewText(R.id.more, if (more > 0 && fits > 2) "and $more more" else text)
+                setViewVisibility(R.id.more, if (text.isEmpty() && (more == 0 || fits <= 2)) android.view.View.GONE else android.view.View.VISIBLE)
                 removeAllViews(R.id.rows)
-                for (t in rows) addView(R.id.rows, Widgets.row(c, state, t.getString("id")))
+                for (t in rows) addView(R.id.rows, Widgets.row(c, state, t.getString("id"), width in 1..219))
                 setOnClickPendingIntent(R.id.root, Reminders.open(c))
             }
         }

@@ -27,6 +27,7 @@ import org.json.JSONObject
 object Widgets {
     /** Stands in for a task: closes the chosen apps for 15 minutes. */
     const val HARD = "#hard"
+    private const val TAP_WHEN_DONE = "Tap when done"
 
     // The same colours, in the same order, as app.js.
     private val COLORS = intArrayOf(0xFFF4623A.toInt(), 0xFF2F8FEF.toInt(), 0xFF8B6CF0.toInt(), 0xFFE5484D.toInt(), 0xFF2BA471.toInt(), 0xFFD99A1C.toInt(), 0xFFDD5A9E.toInt(), 0xFF1AA3A8.toInt())
@@ -102,7 +103,7 @@ object Widgets {
             return when {
                 !canBlock(c, s) -> Look("Hard moment", "Choose apps first", Reminders.open(c, MainActivity.APPS), "heart")
                 until > System.currentTimeMillis() -> Look("Apps closed", "", act(c, TaskWidget.TAP, id), "heart", COLORS[3], 1f, until = until)
-                else -> Look("Hard moment", "Close my apps", act(c, TaskWidget.TAP, id), "heart", COLORS[3])
+                else -> Look("Hard moment", "Close my apps", act(c, TaskWidget.TAP, id), "heart", COLORS[3], short = "Close apps")
             }
         }
         val today = Store.today().toString()
@@ -134,7 +135,7 @@ object Widgets {
             type == "time" && done -> if (aim > n) "$n of $aim min" else "Done"
             type == "time" -> if (n > 0) "$n of $g min" else "$g min"
             done -> "Done"
-            else -> t.optString("cue").ifEmpty { "Tap when done" }
+            else -> t.optString("cue").ifEmpty { TAP_WHEN_DONE }
         }
         val click = when {
             type == "time" && !low -> if (Rules.running(s)) Reminders.open(c, MainActivity.TIMER) else if (left > 0) tap else open
@@ -142,7 +143,8 @@ object Widgets {
             else -> tap
         }
         return Look(it.getString("name"), text, click, it.optString("icon"), color, if (done) 1f else n.toFloat() / g, done,
-            tick = if (type == "time" && !low && !done) act(c, TaskWidget.TICK, id) else null, short = if (type == "count" && text.startsWith("$n of")) "$n of $g" else text)
+            tick = if (type == "time" && !low && !done) act(c, TaskWidget.TICK, id) else null,
+            short = if (type == "count" && text.startsWith("$n of")) "$n of $g" else if (text == TAP_WHEN_DONE) "To do" else text)
     }
 
     fun views(c: Context, state: JSONObject?, widget: Int, wide: Boolean): RemoteViews {
@@ -150,10 +152,10 @@ object Widgets {
         return draw(c, l, if (wide) R.layout.task_wide else R.layout.task_small, wide)
     }
 
-    /** One line of the list widget. */
-    fun row(c: Context, state: JSONObject?, task: String): RemoteViews {
+    /** One line of the list widget. In a [narrow] one the note goes under the name, or it would leave the name no room. */
+    fun row(c: Context, state: JSONObject?, task: String, narrow: Boolean): RemoteViews {
         val l = try { look(c, state, task, 0) } catch (e: Exception) { Look("Roz", "Tap to open", Reminders.open(c)) }
-        return draw(c, l, R.layout.list_row, false, 28)
+        return draw(c, l, if (narrow) R.layout.list_row_small else R.layout.list_row, false, 28)
     }
 
     private fun draw(c: Context, l: Look, layout: Int, wide: Boolean, dp: Int = 80): RemoteViews {

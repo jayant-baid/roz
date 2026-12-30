@@ -82,7 +82,7 @@ class WidgetTest {
 
     @Test fun `a tap ticks a task on a day Roz was not opened, and a second undoes it`() {
         val w = add("Gym")
-        assertEquals("Tap when done", shown(w, R.id.text).text)
+        assertEquals("To do", shown(w, R.id.text).text)
         tap(w)
         assertEquals(1, n("Gym")); assertEquals("Done", shown(w, R.id.text).text); assertEquals(today, state().getString("last"))
         tap(w)
@@ -288,9 +288,35 @@ class WidgetTest {
         rows()[0].performClick(); shadowOf(Looper.getMainLooper()).idle()
         assertTrue(Rules.running(state())); assertEquals(View.VISIBLE, rows()[0].findViewById<View>(R.id.clock).visibility)
         val s = state(); val small = RozWidget.views(app, s, Store.open(s), 110).apply(app, FrameLayout(app))
-        assertEquals(1, small.findViewById<LinearLayout>(R.id.rows).childCount); assertEquals("and 1 more", small.findViewById<TextView>(R.id.more).text)
+        assertEquals(1, small.findViewById<LinearLayout>(R.id.rows).childCount)
+        assertEquals("DSA", small.findViewById<LinearLayout>(R.id.rows).getChildAt(0).findViewById<TextView>(R.id.title).text); assertEquals(View.GONE, small.findViewById<View>(R.id.more).visibility)
         Rules.tap(s, today, "DSA", 1); Rules.tap(s, today, "YouTube", 1); RozWidget.views(app, s, Store.open(s), 110).reapply(app, small) // redrawn in place, as home screens do
         assertEquals("All done", small.findViewById<TextView>(R.id.title).text); assertEquals("See you tomorrow", small.findViewById<TextView>(R.id.more).text)
+    }
+
+    /** Found on the phone: beside "Tap when done" there was no room left for "Gym". */
+    @Test @Config(qualifiers = "xxhdpi") fun `every size of the list widget shows whole names`() {
+        save(state().apply { getJSONArray("tasks").getJSONObject(2).put("name", "Meditation") }) // the longest name in use
+        val s = Store.settle(app)!!; val d = app.resources.displayMetrics.density
+        for (running in listOf(false, true)) {
+            if (running) Rules.start(s, today, "DSA", System.currentTimeMillis())
+            for ((w, h) in listOf(141 to 150, 141 to 300, 160 to 150, 219 to 300, 220 to 300, 320 to 300)) {
+                val list = RozWidget.views(app, s, Store.open(s), h, w).apply(app, FrameLayout(app))
+                picture(list, "narrow-$w-$h-$running", (w * d).toInt(), (h * d).toInt())
+                val rows = list.findViewById<LinearLayout>(R.id.rows)
+                if (running) assertTrue(Rules.running(s)); assertEquals("Meditation", rows.getChildAt(1).findViewById<TextView>(R.id.title).text.toString())
+                assertEquals(if (running) View.VISIBLE else View.GONE, rows.getChildAt(1).findViewById<View>(R.id.clock).visibility)
+                assertTrue("two tasks at least", rows.childCount >= 2); assertTrue("cut off at $w x $h", rows.bottom <= list.height)
+                for (i in 0 until rows.childCount) rows.getChildAt(i).findViewById<TextView>(R.id.title).let { assertEquals("${it.text} at $w", 0, it.layout.getEllipsisCount(0)) }
+            }
+        }
+    }
+
+    @Test fun `the running timer is always in the list widget`() {
+        val s = Store.settle(app)!!; fun names(h: Int) = RozWidget.views(app, s, Store.open(s), h, 141).apply(app, FrameLayout(app)).findViewById<LinearLayout>(R.id.rows).let { r -> (0 until r.childCount).map { r.getChildAt(it).findViewById<TextView>(R.id.title).text.toString() } }
+        assertEquals(listOf("Gym", "DSA"), names(150))
+        Rules.start(s, today, "YouTube", System.currentTimeMillis())
+        assertEquals(listOf("Gym", "YouTube"), names(150)); assertEquals(listOf("YouTube"), names(110)); assertEquals(listOf("Gym", "DSA", "YouTube"), names(300))
     }
 
     @Test fun `a timer and a hard moment close the chosen apps`() {
@@ -305,7 +331,7 @@ class WidgetTest {
         assertTrue(FocusGuard.quietRunning(app)); assertEquals(View.VISIBLE, shown(hard, R.id.clock).visibility); assertNull(shadowOf(app).nextStartedActivity)
         app.getSharedPreferences("limits", 0).edit().putLong("hard", 1).commit(); FocusGuard.halt(app)
         AlarmReceiver().onReceive(app, Intent("hardend"))
-        assertEquals("Close my apps", shown(hard, R.id.text).text)
+        assertEquals("Close apps", shown(hard, R.id.text).text)
     }
 
     @Test fun `out of date screens cannot undo a tap`() {
