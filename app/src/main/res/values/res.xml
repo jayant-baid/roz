@@ -1,5 +1,5 @@
 <resources>
-    <color name="bg">#FFFFFF</color><color name="ink">#0A0A0B</color><color name="dim">#6A6A72</color><color name="icon_bg">#000000</color>
+    <color name="bg">#FFFFFF</color><color name="card">#FFFFFF</color><color name="ink">#0A0A0B</color><color name="dim">#6A6A72</color><color name="icon_bg">#000000</color>
     <style name="App" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/bg</item>
         <item name="android:statusBarColor">@color/bg</item>

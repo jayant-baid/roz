@@ -66,7 +66,7 @@ class WidgetTest {
 
     /** Last opened four days ago: today's list doesn't exist yet. */
     @Before fun setUp() {
-        app = RuntimeEnvironment.getApplication()
+        app = RuntimeEnvironment.getApplication(); Card.clear(app)
         save(JSONObject().put("v", 1).put("created", "2026-01-01").put("days", JSONObject().put(Store.today().minusDays(4).toString(), JSONObject().put("items", JSONArray()).put("done", JSONObject())))
             .put("tasks", JSONArray(listOf(task("Gym", "check", 1, 0, "barbell"), task("Water", "count", 3, 1, "drop"), task("DSA", "time", 30, 2, "code"), task("YouTube", "time", 60, 3, "youtube-logo").put("aim", 120))))
             .put("affirmations", JSONArray()).put("focus", JSONObject.NULL).put("block", JSONObject.NULL)
@@ -258,6 +258,59 @@ class WidgetTest {
         save(state().also { Rules.task(it, "DSA")!!.remove("at") }); Reminders.scheduleAll(app); assertEquals(0, set("DSA").size)
     }
 
+    private fun card(id: Int) = Card.view!!.findViewById<TextView>(id)
+    private fun pass(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
+    private fun press(id: Int) { pass(700); card(id).performClick(); shadowOf(Looper.getMainLooper()).idle() }
+
+    /** Found by the owner: a second tap landed on the next card and started its timer. */
+    @Test fun `a double tap does not reach the next card`() {
+        Store.settle(app); allowBlocking(); save(state().also { s -> listOf("Gym", "DSA").forEach { Rules.task(s, it)!!.put("at", "07:00") } })
+        for (id in listOf("Gym", "DSA")) AlarmReceiver().onReceive(app, Intent("task:$id"))
+        card(R.id.tick).performClick(); assertEquals("just appeared", 0, n("Gym"))
+        press(R.id.tick); assertEquals(1, n("Gym")); assertNull("a moment with no card", Card.view); assertEquals(listOf("DSA"), Card.ids)
+        pass(620); assertEquals("DSA", card(R.id.title).text); card(R.id.tick).performClick(); assertFalse(Rules.running(state()))
+        Card.view!!.performClick(); assertNull(shadowOf(app).nextStartedActivity)
+        press(R.id.tick); assertTrue(Rules.running(state()))
+    }
+
+    /** The owner's phone has pop-up notifications switched off for every app. */
+    @Test fun `a reminder is a card on the screen that starts or ticks its task`() {
+        Store.settle(app); allowBlocking()
+        save(state().also { s -> listOf("Gym", "Water", "DSA", "YouTube").forEach { Rules.task(s, it)!!.put("at", "07:00") } })
+        fun fire(id: String) = AlarmReceiver().onReceive(app, Intent("task:$id"))
+        val shown = shadowOf(app.getSystemService(NotificationManager::class.java))
+        fire("Gym"); fire("DSA"); fire("Water") // together: one after another
+        assertEquals(listOf("Gym", "DSA", "Water"), Card.ids); assertEquals("Gym", card(R.id.title).text); assertEquals("Mark done", card(R.id.tick).text)
+        assertEquals("no pop-up under the card", "reminders", shown.getNotification("Gym", 0).channelId)
+        press(R.id.tick); assertEquals(1, n("Gym")); assertNull(shown.getNotification("Gym", 0))
+        pass(700); assertEquals("DSA", card(R.id.title).text); assertEquals("Start 30 min", card(R.id.tick).text)
+        press(R.id.tick); assertTrue(FocusGuard.timerRunning(app)); assertNull(shadowOf(app).nextStartedActivity)
+        pass(700); assertEquals("Water", card(R.id.title).text); press(R.id.more)
+        assertNull(Card.view); assertEquals(0, n("Water")); assertNotNull("still in the notifications", shown.getNotification("Water", 0))
+        fire("YouTube"); assertEquals("a timer runs, so it can only open Roz", "Open Roz", card(R.id.tick).text); press(R.id.tick); assertEquals("YouTube", shadowOf(app).nextStartedActivity.action)
+    }
+
+    @Test fun `a card goes when its task is done elsewhere, by itself, and when Roz opens`() {
+        Store.settle(app); ShadowSettings.setCanDrawOverlays(true); save(state().also { Rules.task(it, "Gym")!!.put("at", "07:00") })
+        fun fire() = AlarmReceiver().onReceive(app, Intent("task:Gym"))
+        fire(); assertNotNull(Card.view); val s = state(); Rules.tap(s, today, "Gym", 1); save(s); Widgets.refresh(app); assertNull("a tap now would untick it", Card.view)
+        Rules.tap(s, today, "Gym", 2); save(s)
+        fire(); assertNotNull(Card.view); shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(31)); assertNull(Card.view)
+        fire(); assertNotNull(Card.view); Card.clear(app); assertNull(Card.view)
+        Reminders.show(app, "focus", "Timer finished", "one"); val first = Card.view; Reminders.show(app, "focus", "Timer finished", "two"); assertSame(first, Card.view)
+    }
+
+    @Test fun `no card on a locked or dark screen, in a call, or without permission`() {
+        Store.settle(app); save(state().also { Rules.task(it, "Gym")!!.put("at", "07:00") })
+        val shown = shadowOf(app.getSystemService(NotificationManager::class.java))
+        fun none(why: String) { shown.setNotificationsEnabled(true); AlarmReceiver().onReceive(app, Intent("task:Gym")); assertNull(why, Card.view); assertEquals(why, "tasks", shown.getNotification("Gym", 0).channelId) }
+        ShadowSettings.setCanDrawOverlays(false); none("permission"); ShadowSettings.setCanDrawOverlays(true)
+        val lock = shadowOf(app.getSystemService(android.app.KeyguardManager::class.java)); lock.setKeyguardLocked(true); none("locked"); lock.setKeyguardLocked(false)
+        val power = shadowOf(app.getSystemService(android.os.PowerManager::class.java)); power.turnScreenOn(false); none("dark"); power.turnScreenOn(true)
+        val audio = app.getSystemService(android.media.AudioManager::class.java); audio.mode = android.media.AudioManager.MODE_IN_CALL; none("call"); audio.mode = android.media.AudioManager.MODE_NORMAL
+        AlarmReceiver().onReceive(app, Intent("task:Gym")); assertNotNull(Card.view)
+    }
+
     private fun alarmsFor(id: String) = shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms.count { shadowOf(it.operation).savedIntent.action == "task:$id" }
 
     @Test fun `a restored backup leaves no alarm of a task it does not have`() {
@@ -397,6 +450,12 @@ class WidgetTest {
             picture(root, "$name-$step", (440 * d).toInt(), (400 * d).toInt())
         }
         val list = RozWidget.views(app, s, Store.open(s), 300).apply(app, FrameLayout(app)); picture(list, "$name-list", (180 * d).toInt(), (240 * d).toInt())
+        ShadowSettings.setCanDrawOverlays(true)
+        for ((i, t) in listOf("DSA" to "After tea. Start from: Problem 3 on the sliding window list, then write the notes for it", "Gym" to "Tap when done").withIndex()) {
+            Card.clear(app); Card.show(app, Card.Note(t.first, t.first, t.second, Widgets.icon(app, Rules.item(s, today, t.first)!!), t.first, if (i == 0) "Start 30 min" else "Mark done") {})
+            val v = Card.view!!; Card.clear(app)
+            v.measure(MeasureSpec.makeMeasureSpec((360 * d).toInt(), MeasureSpec.EXACTLY), 0); picture(v, "$name-card$i", (360 * d).toInt(), v.measuredHeight)
+        }
         draw("day"); Rules.start(s, today, "DSA", System.currentTimeMillis()); draw("timer")
     }
     @Test @Config(qualifiers = "xxhdpi") fun `pictures light`() = sheet("light")

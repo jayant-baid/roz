@@ -68,6 +68,7 @@ object Widgets {
                 FocusGuard.start(c, focus.getLong("end"), focus.getString("name"), state.getJSONArray("block").let { a -> (0 until a.length()).map { a.getString(it) }.toSet() })
             } catch (e: Exception) { /* Android refused the blocker; the timer itself still runs */ }
         } else Quiet.apply(c) // ticking a task may open the apps
+        Card.hide(c, task) // only now: with a card on screen, Android lets the blocker start
         refresh(c, state)
     }
 
@@ -178,6 +179,9 @@ object Widgets {
 
     fun icon(c: Context, name: String): Int =
         c.resources.getIdentifier("w_" + name.replace('-', '_'), "drawable", c.packageName).takeIf { it != 0 } ?: R.drawable.w_target
+
+    /** The task's icon in its ring, for a reminder. */
+    fun icon(c: Context, it: JSONObject): Bitmap = mark(c, Look("", "", Reminders.open(c), it.optString("icon"), COLORS[Math.abs(it.optInt("color")) % COLORS.size]), 44)
 
     /** A ring that fills up around the task's icon, and a solid circle with a tick when done. Reads on light and dark. */
     private fun mark(c: Context, l: Look, dp: Int): Bitmap {

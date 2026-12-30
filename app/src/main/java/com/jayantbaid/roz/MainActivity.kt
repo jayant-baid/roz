@@ -73,7 +73,7 @@ class MainActivity : Activity() {
         place(i)
     }
 
-    override fun onStart() { super.onStart(); visible = true }
+    override fun onStart() { super.onStart(); visible = true; Card.clear(this) }
 
     override fun onStop() { visible = false; super.onStop() }
 

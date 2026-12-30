@@ -203,16 +203,20 @@ object Reminders {
         val t = Rules.task(state, id) ?: return
         val focus = Rules.focus(state)
         if (t.optString("at").isEmpty() || t.optString("end").isNotEmpty() || Rules.done(day, it) || (Rules.running(state) && focus?.optString("id") == id)) return
-        val manager = c.getSystemService(NotificationManager::class.java)
-        if (!manager.areNotificationsEnabled()) return
-        manager.createNotificationChannel(NotificationChannel("tasks", "Task reminders", NotificationManager.IMPORTANCE_HIGH))
         val timed = it.optString("type") == "time" && !Rules.low(day, it)
         val min = Rules.minutesLeft(state, day, it)
         val text = if (Rules.low(day, it)) it.getString("tiny") else listOf(t.optString("cue"), if (timed && t.optString("next").isNotEmpty()) "Start from: ${t.getString("next")}" else "").filter { it.isNotEmpty() }.joinToString(". ").ifEmpty { if (timed) "$min ${if (min == 1) "minute" else "minutes"}, apps closed" else "It is time" }
-        val note = Notification.Builder(c, "tasks").setSmallIcon(R.drawable.ic_notify).setContentTitle(it.getString("name")).setContentText(text)
+        val button = if (timed && Rules.running(state)) null else if (timed) "Start $min min" else if (it.optString("type") == "count" && !Rules.low(day, it)) "Add one" else "Mark done"
+        val card = Card.show(c, if (button == null) Card.Note(id, it.getString("name"), text, Widgets.icon(c, it), id) else Card.Note(id, it.getString("name"), text, Widgets.icon(c, it), id, button) { Widgets.tap(c, id, false) })
+        val manager = c.getSystemService(NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled()) return
+        manager.createNotificationChannel(NotificationChannel("tasks", "Task reminders", NotificationManager.IMPORTANCE_HIGH))
+        channel(c)
+        // Under the card it only needs its sound, not a pop-up of its own.
+        val note = Notification.Builder(c, if (card) CHANNEL else "tasks").setSmallIcon(R.drawable.ic_notify).setContentTitle(it.getString("name")).setContentText(text)
             .setContentIntent(open(c, id)).setAutoCancel(true)
             .setTimeoutAfter(today.plusDays(1).atTime(4, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() - System.currentTimeMillis())
-        if (!timed || !Rules.running(state)) note.addAction(Notification.Action.Builder(null, if (timed) "Start $min min" else if (it.optString("type") == "count" && !Rules.low(day, it)) "Add one" else "Mark done", Widgets.tapIntent(c, id)).build())
+        if (button != null) note.addAction(Notification.Action.Builder(null, button, Widgets.tapIntent(c, id)).build())
         manager.notify(id, 0, note.build())
     }
 
@@ -225,9 +229,15 @@ object Reminders {
             val it = Rules.item(state, today, id)
             if (it == null || Rules.done(Rules.day(state, today)!!, it)) manager.cancel(id, 0)
         }
+        for (id in Card.ids) {
+            Rules.task(state, id) ?: continue // not about a task
+            val it = Rules.item(state, today, id)
+            if (it == null || Rules.done(Rules.day(state, today)!!, it)) Card.hide(c, id)
+        }
     }
 
     fun show(c: Context, kind: String, title: String, text: String) {
+        Card.show(c, Card.Note(kind, title, text))
         val manager = c.getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled()) return
         channel(c)
