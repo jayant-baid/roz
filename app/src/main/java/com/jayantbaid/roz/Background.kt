@@ -226,14 +226,18 @@ object Reminders {
         val manager = c.getSystemService(NotificationManager::class.java)
         for (n in manager.activeNotifications) {
             val id = n.tag ?: continue
-            val it = Rules.item(state, today, id)
-            if (it == null || Rules.done(Rules.day(state, today)!!, it)) manager.cancel(id, 0)
+            if (over(state, today, id)) manager.cancel(id, 0)
         }
         for (id in Card.ids) {
             Rules.task(state, id) ?: continue // not about a task
-            val it = Rules.item(state, today, id)
-            if (it == null || Rules.done(Rules.day(state, today)!!, it)) Card.hide(c, id)
+            if (over(state, today, id)) Card.hide(c, id)
         }
+    }
+
+    /** Done, not for today, or its reminder was taken away. */
+    private fun over(state: JSONObject, today: String, id: String): Boolean {
+        val it = Rules.item(state, today, id) ?: return true
+        return Rules.done(Rules.day(state, today)!!, it) || Rules.task(state, id)?.optString("at").isNullOrEmpty()
     }
 
     fun show(c: Context, kind: String, title: String, text: String) {

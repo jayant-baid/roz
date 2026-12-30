@@ -300,6 +300,13 @@ class WidgetTest {
         Reminders.show(app, "focus", "Timer finished", "one"); val first = Card.view; Reminders.show(app, "focus", "Timer finished", "two"); assertSame(first, Card.view)
     }
 
+    @Test fun `taking a reminder away clears what it left on the screen`() {
+        Store.settle(app); ShadowSettings.setCanDrawOverlays(true); save(state().also { Rules.task(it, "Gym")!!.put("at", "07:00") })
+        val shown = shadowOf(app.getSystemService(NotificationManager::class.java))
+        AlarmReceiver().onReceive(app, Intent("task:Gym")); Widgets.refresh(app); assertNotNull(Card.view); assertNotNull(shown.getNotification("Gym", 0))
+        save(state().also { Rules.task(it, "Gym")!!.remove("at") }); Widgets.refresh(app); assertNull(Card.view); assertNull(shown.getNotification("Gym", 0))
+    }
+
     @Test fun `no card on a locked or dark screen, in a call, or without permission`() {
         Store.settle(app); save(state().also { Rules.task(it, "Gym")!!.put("at", "07:00") })
         val shown = shadowOf(app.getSystemService(NotificationManager::class.java))
@@ -308,6 +315,7 @@ class WidgetTest {
         val lock = shadowOf(app.getSystemService(android.app.KeyguardManager::class.java)); lock.setKeyguardLocked(true); none("locked"); lock.setKeyguardLocked(false)
         val power = shadowOf(app.getSystemService(android.os.PowerManager::class.java)); power.turnScreenOn(false); none("dark"); power.turnScreenOn(true)
         val audio = app.getSystemService(android.media.AudioManager::class.java); audio.mode = android.media.AudioManager.MODE_IN_CALL; none("call"); audio.mode = android.media.AudioManager.MODE_NORMAL
+        val manager = app.getSystemService(NotificationManager::class.java); manager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY); none("do not disturb"); manager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
         AlarmReceiver().onReceive(app, Intent("task:Gym")); assertNotNull(Card.view)
     }
 

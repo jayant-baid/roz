@@ -295,9 +295,21 @@ const wrote = () => $('#wr').value.trim().replace(/\s+/g, ' ');
 function noteSheet() {
   sheet(`<h2>Notes for later</h2>${notes().length ? '' : '<p class="dim">Get it out of your head. Turn it into a task when you are ready.</p>'}${notes().map(n => `<div class="row"><span>${esc(n.text)}</span><button class="ib" data-a="noteTask" data-id="${esc(n.id)}" aria-label="Make it a task">${ic('plus')}</button><button class="ib" style="margin-left:-16px" data-a="noteDel" data-id="${esc(n.id)}" aria-label="Remove note">${ic('x')}</button></div>`).join('')}<button class="btn" data-a="park">Add a note</button>`, 'notes');
 }
+const timesText = () => { const n = S.tasks.filter(t => current(t) && t.at).length; return n ? `${plural(n, 'task')} set` : 'None set yet'; };
+/** Every task's reminder on one screen, the main ones first. */
+function timesSheet() {
+  const big = waiting() ? [] : E.core(S, S.days[today].items), all = S.tasks.filter(current), list = [...all.filter(t => big.includes(t.id)), ...all.filter(t => !big.includes(t.id))];
+  sheet(`<h2>Task reminders</h2><p class="dim" style="margin-bottom:8px">At this time Roz shows the task with a button to start it. Begin with one or two.</p>${list.map(t => `<div class="row" style="gap:12px">${tile(t)}<span>${esc(t.name)}</span><input class="in" style="width:124px;min-height:48px;padding:8px 12px;font-size:15px" type="time" data-at="${esc(t.id)}" value="${esc(t.at || '')}" aria-label="Reminder time for ${esc(t.name)}">${t.at ? `<button class="ib" style="margin:0 -12px" data-a="atOff" data-id="${esc(t.id)}" aria-label="Remove the reminder for ${esc(t.name)}">${ic('x')}</button>` : ''}</div>`).join('')}<button class="btn" data-a="close" style="position:sticky;bottom:0">Done</button>`, 'times');
+}
+function setAt(id, v) {
+  const t = task(id); if (!t) return;
+  if (v) t.at = v; else delete t.at;
+  save(); if (N) { if (v) N.askNotify(); N.reschedule(); }
+  render(); timesSheet();
+}
 function settings() {
   const r = (k, l) => `<div class="row"><span>${l}</span><input class="in" style="width:124px;min-height:44px;padding:8px 12px;font-size:15px" type="time" data-time="${k}" value="${esc(S.settings[k].time)}" aria-label="${l} time"><button class="sw" role="switch" aria-checked="${S.settings[k].on}" aria-label="${l}" data-a="rem" data-k="${k}"></button></div>`;
-  sheet(`<h2>Settings</h2>${N && N.missedRestart() === true ? '<button class="row" data-a="appSettings">' + ic('bell') + '<span>Allow Roz to auto-launch<br><span class="dim sm">Your phone did not start Roz after its last restart, so reminders and quiet times came back late. Tap, then turn on auto-launch.</span></span></button>' : ''}${r('morning', 'Morning reminder')}${r('evening', 'Evening reminder')}${waiting() || !E.stats(S, today).total ? row('startDate', 'caret-right', 'Start date') : ''}${row('quiet', 'lock-simple', 'Quiet times')}${N ? row('widget', 'plus', 'Add home screen widgets') : ''}${N ? row('auto', 'arrow-counter-clockwise', `Automatic backup<br><span class="dim sm">${autoText()}</span>`) : ''}${row('backup', 'download-simple', 'Save a backup')}${row('restore', 'upload-simple', 'Restore a backup')}<p class="dim sm" style="margin-top:8px">A new list starts at 4 AM. You can fix yesterday for one day, then it locks.</p>`, 'settings');
+  sheet(`<h2>Settings</h2>${N && N.missedRestart() === true ? '<button class="row" data-a="appSettings">' + ic('bell') + '<span>Allow Roz to auto-launch<br><span class="dim sm">Your phone did not start Roz after its last restart, so reminders and quiet times came back late. Tap, then turn on auto-launch.</span></span></button>' : ''}${r('morning', 'Morning reminder')}${r('evening', 'Evening reminder')}${S.tasks.some(current) ? row('times', 'bell', `Task reminders<br><span class="dim sm">${timesText()}</span>`) : ''}${waiting() || !E.stats(S, today).total ? row('startDate', 'caret-right', 'Start date') : ''}${row('quiet', 'lock-simple', 'Quiet times')}${N ? row('widget', 'plus', 'Add home screen widgets') : ''}${N ? row('auto', 'arrow-counter-clockwise', `Automatic backup<br><span class="dim sm">${autoText()}</span>`) : ''}${row('backup', 'download-simple', 'Save a backup')}${row('restore', 'upload-simple', 'Restore a backup')}<p class="dim sm" style="margin-top:8px">A new list starts at 4 AM. You can fix yesterday for one day, then it locks.</p>`, 'settings');
 }
 const auto = () => JSON.parse(N.autoBackup());
 const EVERY = [[7, 'Weekly'], [30, 'Monthly'], [90, 'Quarterly']];
@@ -397,6 +409,7 @@ const A = {
   pick: e => { const has = picks.includes(e.id); if (!has && picks.length >= 3) return toast('Three is enough for today.'); picks = has ? picks.filter(x => x !== e.id) : [...picks, e.id]; comeback(); },
   backGo: () => { const d = S.days[today]; d.pick = picks; d.back = true; picks = []; save(); close(); render(); }, backAll: () => { S.days[today].back = true; picks = []; save(); close(); render(); },
   rem: e => { const r = S.settings[e.k]; r.on = !r.on; save(); if (N) { if (r.on) N.askNotify(); N.reschedule(); } settings(); },
+  times: timesSheet, atOff: e => setAt(e.id, ''),
   quiet: quietSheet, quietOn: e => { const q = quiet()[+e.i], p = perms(); if (!q.on && !(S.block && S.block.length && p.usage && p.overlay)) return toast('First start a focus timer once, to choose the apps and allow blocking.'); setQuiet(+e.i, { on: !q.on }); quietSheet(); },
   hard: () => { if (N) N.hardMoment(); buzz(40); page = { t: 'hard', until: N ? N.quietUntil() : '' }; render(); }, slip: () => { page.slip = true; render(); },
   startDate: () => sheet(`<h2>Start date</h2><p class="dim" style="margin-bottom:14px">Roz counts and blocks nothing before this day.</p><input class="in" type="date" id="sd" min="${today}" value="${waiting() ? S.created : today}" aria-label="Start date"><button class="btn" data-a="startSave">Save</button>`),
@@ -499,7 +512,7 @@ document.addEventListener('contextmenu', ev => { if (ev.target.closest('.it[data
 
 document.addEventListener('click', ev => { if (Date.now() - dropped < 300) return; const b = ev.target.closest('[data-a]'); rollover(); if (b && b.isConnected && !b.disabled) A[b.dataset.a](b.dataset); });
 document.addEventListener('input', ev => { const f = ev.target.dataset.f; if (f && draft) draft[f] = ev.target.value; });
-document.addEventListener('change', ev => { const q = ev.target.dataset.q; if (q && (ev.target.dataset.k === 'unlock' || /^\d\d:\d\d$/.test(ev.target.value))) { setQuiet(+q, { [ev.target.dataset.k]: ev.target.value }); quietSheet(); } const k = ev.target.dataset.time; if (k && /^\d\d:\d\d$/.test(ev.target.value)) { S.settings[k].time = ev.target.value; save(); if (N) N.reschedule(); } });
+document.addEventListener('change', ev => { const q = ev.target.dataset.q; if (q && (ev.target.dataset.k === 'unlock' || /^\d\d:\d\d$/.test(ev.target.value))) { setQuiet(+q, { [ev.target.dataset.k]: ev.target.value }); quietSheet(); } const at = ev.target.dataset.at; if (at && /^(\d\d:\d\d)?$/.test(ev.target.value)) setAt(at, ev.target.value); const k = ev.target.dataset.time; if (k && /^\d\d:\d\d$/.test(ev.target.value)) { S.settings[k].time = ev.target.value; save(); if (N) N.reschedule(); } });
 document.addEventListener('keydown', ev => { if (ev.key === 'Escape') window.rozBack(); });
 $('#shade').addEventListener('click', () => window.rozBack());
 document.addEventListener('visibilitychange', () => { if (document.hidden) return; rollover(); tick(); if (sheetName === 'perm') { const p = perms(); if (starting && p.usage && p.overlay) launch(); else permSheet(); } else if (tab === 'focus' && $('#sheet').hidden) render(); });
